@@ -16,6 +16,8 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
     if payload["action"]=="verify_size" && link.verify {
         let size=if payload["standard"]==true {(1080.,800.)} else if payload["compact"]==true {(660.,620.)}else{(860.,760.)};
         let zoom=if env::args().nth(2).as_deref()==Some("150"){1.5}else{1.0};
+        #[cfg(target_os="macos")]
+        eprintln!("Checking WebKit layout at {:?}",size);
         #[cfg(windows)]
         window.set_zoom(zoom).map_err(|_|"无法缩放")?;
         window.set_size(tauri::LogicalSize::new(size.0*zoom,size.1*zoom)).map_err(|_|"无法调整尺寸")?;
@@ -98,6 +100,13 @@ fn main(){
         .invoke_handler(tauri::generate_handler![request])
         .setup(move|app|{
             let window=app.get_webview_window("main").unwrap();
+            // WKWebView throttles timers in hidden windows. Exercise an active
+            // WebKit view on the isolated runner, using only synthetic data.
+            #[cfg(target_os="macos")]
+            if verify {
+                window.show()?;
+                window.set_focus()?;
+            }
             std::thread::spawn(move||{
                 if serve(window.clone(),rx,verify).is_err(){
                     if verify {window.app_handle().exit(2);}

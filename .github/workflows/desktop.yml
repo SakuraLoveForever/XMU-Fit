@@ -80,6 +80,8 @@ jobs:
       - name: Windows regression tests
         if: runner.os == 'Windows'
         run: |
+          # Existing Windows fixtures use the campus local date for recovery.
+          Set-TimeZone -Id "China Standard Time"
           npm.cmd --prefix desktop run build -- --mode browser --outDir web
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item desktop/src-tauri/target/release/fitness.exe desktop/Fitness.exe

@@ -10,6 +10,19 @@ backend = contents / 'Resources/backend/controller'
 result = subprocess.run([backend, '--ocr-worker'], input=b'', stdout=subprocess.PIPE,
                         timeout=45, check=True)
 assert result.stdout.strip() == b'ready', result.stdout
+print('OCR worker ready', flush=True)
+actions = [
+    dict(action='runtime_save', values=dict(close_to_tray=True)),
+    dict(action='window_close'), dict(action='app_activate'), dict(action='app_exit'),
+]
+result = subprocess.run([backend, '--offline'], timeout=40, check=True,
+                        input=''.join(json.dumps(item) + '\n' for item in actions),
+                        text=True, encoding='utf-8', stdout=subprocess.PIPE)
+saved, hidden, reopened, closed = map(json.loads, result.stdout.splitlines())
+assert saved['offline'] and saved['runtime']['platform'] == 'darwin'
+assert not hidden['ui']['visible'], hidden['runtime']['status']
+assert reopened['ui']['visible'] and closed['closed']
+print('Menu bar registration, restore and exit passed', flush=True)
 with subprocess.Popen([contents / 'MacOS/fitness', '--verify']) as proc:
     try:
         code = proc.wait(timeout=120)
