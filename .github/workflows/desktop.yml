@@ -1,0 +1,90 @@
+name: Desktop checks
+on:
+  push:
+    branches: [main, 'codex/macos-*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            python: '3.13'
+          - os: windows-2025
+            python: '3.14'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/src-tauri/target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            desktop/macos/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip install --only-binary=:all: -r desktop/macos/requirements.txt
+          python -c 'import tkinter, AppKit, keyring, ddddocr; print(tkinter.TkVersion)'
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install -r requirements.txt
+      - name: Build frontend
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+      - name: Build native desktop
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --manifest-path desktop/src-tauri/Cargo.toml --release
+      - name: Windows regression tests
+        if: runner.os == 'Windows'
+        run: |
+          Copy-Item desktop/src-tauri/target/release/fitness.exe desktop/Fitness.exe
+          .venv/Scripts/python.exe -m unittest discover
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .venv/Scripts/python.exe desktop/verify.py ci
+      - name: macOS offline tests and package
+        if: runner.os == 'macOS'
+        run: bash desktop/macos/build.sh
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: XMU-Fit-macOS-arm64
+          path: |
+            desktop/dist-mac/*.dmg
+            desktop/dist-mac/*.sha256
+          if-no-files-found: error
+          compression-level: 0

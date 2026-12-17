@@ -1,6 +1,8 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use serde_json::{json, Value};
-use std::{env, io::{BufRead,BufReader,Write}, os::windows::process::CommandExt,
+use std::{env, io::{BufRead,BufReader,Write},
     process::{Command,Stdio}, sync::mpsc, time::Duration};
 use tauri::{Manager,WebviewWindow};
 
@@ -14,6 +16,7 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
     if payload["action"]=="verify_size" && link.verify {
         let size=if payload["standard"]==true {(1080.,800.)} else if payload["compact"]==true {(660.,620.)}else{(860.,760.)};
         let zoom=if env::args().nth(2).as_deref()==Some("150"){1.5}else{1.0};
+        #[cfg(windows)]
         window.set_zoom(zoom).map_err(|_|"无法缩放")?;
         window.set_size(tauri::LogicalSize::new(size.0*zoom,size.1*zoom)).map_err(|_|"无法调整尺寸")?;
         return Ok(json!(true))
@@ -31,11 +34,23 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
 
 fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box<dyn std::error::Error>> {
     let exe=env::current_exe()?;
-    let root=exe.ancestors().find(|p|p.join("desktop_bridge.py").is_file()).ok_or("backend missing")?;
-    let mut cmd=Command::new(root.join(".venv/Scripts/python.exe"));
-    cmd.current_dir(root).args(["-X","utf8","-u","desktop_bridge.py"])
-       .env("FITNESS_DESKTOP_EXE",&exe).creation_flags(0x08000000)
-       .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    let mut cmd = {
+        let root=exe.ancestors().find(|p|p.join("desktop_bridge.py").is_file()).ok_or("backend missing")?;
+        let mut cmd=Command::new(root.join(".venv/Scripts/python.exe"));
+        cmd.current_dir(root).args(["-X","utf8","-u","desktop_bridge.py"]).creation_flags(0x08000000);
+        cmd
+    };
+    #[cfg(target_os="macos")]
+    let mut cmd = {
+        let root=exe.parent().ok_or("backend missing")?.join("../Resources/backend");
+        let mut cmd=Command::new(root.join("controller"));
+        cmd.current_dir(root);
+        cmd
+    };
+    cmd.env("FITNESS_DESKTOP_EXE",&exe)
+       .stdin(Stdio::piped()).stdout(Stdio::piped())
+       .stderr(if verify {Stdio::inherit()} else {Stdio::null()});
     if verify {cmd.arg("--offline");}
     let mut child=cmd.spawn()?;
     let mut input=child.stdin.take().unwrap();
@@ -76,7 +91,9 @@ fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box
 fn main(){
     let verify=env::args().nth(1).as_deref()==Some("--verify");
     let (tx,rx)=mpsc::channel::<Job>();
-    tauri::Builder::default()
+    #[cfg(target_os="macos")]
+    let events=tx.clone();
+    let builder=tauri::Builder::default()
         .manage(Link{tx:tx.clone(),verify})
         .invoke_handler(tauri::generate_handler![request])
         .setup(move|app|{
@@ -93,7 +110,21 @@ fn main(){
             if let tauri::WindowEvent::CloseRequested{api,..}=event {
                 if tx.send((json!({"action":"window_close"}),None)).is_ok(){api.prevent_close();}
             }
-        })
-        .run(tauri::generate_context!()).expect("desktop runtime");
+        });
+    #[cfg(windows)]
+    builder.run(tauri::generate_context!()).expect("desktop runtime");
+    #[cfg(target_os="macos")]
+    builder.build(tauri::generate_context!()).expect("desktop runtime").run(move |_,event| {
+        match event {
+            tauri::RunEvent::Reopen { .. } => {
+                let _=events.send((json!({"action":"app_activate"}),None));
+            }
+            // Programmatic exit after the controller drains has a numeric code.
+            tauri::RunEvent::ExitRequested { code: None, api, .. } => {
+                if events.send((json!({"action":"app_exit"}),None)).is_ok() {api.prevent_exit();}
+            }
+            _ => {}
+        }
+    });
 }
 

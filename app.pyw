@@ -14,6 +14,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from auth import load, save
+from platform_support import worker_command
+from policies import now
 from booking import Booking, SafeError, RetryLater, Cancelled, Slot, notify, validate_hook
 from ocr_process import IsolatedSolver as CaptchaSolver
 from diagnostics import logger, register_secrets, configure_logging
@@ -393,7 +395,7 @@ class App(tk.Tk):
             return
         logger.info("打开学校扫码授权窗口")
         try:
-            self.login_process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("login.pyw"))])
+            self.login_process = subprocess.Popen(worker_command('login'))
         except OSError:
             self.status.set("无法打开登录窗口，请检查 Python 环境。")
             return
@@ -440,7 +442,7 @@ class App(tk.Tk):
             if owner and owner != client.account:
                 self.status.set("账号已变更，请确认时段后手动开始预约")
                 return
-            today = calendar_date.today()
+            today = now().date()
             days = [today.isoformat(), (today + timedelta(days=1)).isoformat()]
             if not self.both_days.get():
                 previous = saved.get("dates") or []
@@ -510,7 +512,7 @@ class App(tk.Tk):
         self.features.record(slots)
         dates = sorted({s.date for s in slots})
         if self.badminton_mode() == "court":
-            today = calendar_date.today()
+            today = now().date()
             dates = sorted(set(dates) | {today.isoformat(), (today+timedelta(days=1)).isoformat()})
         self.date_box.configure(values=dates)
         if self.date.get() not in dates:
@@ -542,7 +544,7 @@ class App(tk.Tk):
                             command=changed, state="disabled" if self.monitoring else "normal").pack(anchor="w", fill="x")
 
     def render_two_days(self):
-        today = calendar_date.today()
+        today = now().date()
         dates = self.target_dates if self.monitoring and self.target_dates else [today.isoformat(), (today+timedelta(days=1)).isoformat()]
         dates = dates[:2]
         times = sorted({s.time for s in self.slots if s.date in dates} | self.selection.times)
@@ -655,7 +657,7 @@ class App(tk.Tk):
         self.run_deadline=context.get("deadline")
         self.task_mode=context.get("mode","monitor")
         self.last_poll_clock=None
-        dates_for_selection=[calendar_date.today().isoformat(),(calendar_date.today()+timedelta(days=1)).isoformat()] if self.both_days.get() else [self.date.get()]
+        dates_for_selection=[now().date().isoformat(),(now().date()+timedelta(days=1)).isoformat()] if self.both_days.get() else [self.date.get()]
         has_times=self.badminton_mode() == "court" or bool(self.selection.times) or any(self.features.day_times.get(day,{}).get("times") for day in dates_for_selection)
         if not self.client or not self.date.get() or not has_times:
             messagebox.showinfo("尚未就绪", "请登录、刷新场次并选择日期和时段。", parent=self)
@@ -676,7 +678,7 @@ class App(tk.Tk):
         self.monitoring = True
         self.generation += 1
         self.target_date = self.date.get()
-        today = calendar_date.today()
+        today = now().date()
         self.target_dates = ([today.isoformat(), (today + timedelta(days=1)).isoformat()]
                              if self.both_days.get() else [self.target_date])
         self.completed_dates = set()
@@ -1223,7 +1225,7 @@ class App(tk.Tk):
 
 if __name__ == "__main__":
     configure_logging()
-    from runtime_windows import SingleInstance, WindowsRuntime
+    from runtime_platform import SingleInstance, WindowsRuntime
     from runtime_view import RuntimePanel
     instance = SingleInstance()
     if instance.acquire():

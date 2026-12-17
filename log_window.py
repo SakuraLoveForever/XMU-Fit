@@ -1,4 +1,5 @@
 """按需打开的独立日志窗口。"""
+from platform_support import open_folder
 import os
 import tkinter as tk
 from tkinter import ttk
@@ -90,7 +91,7 @@ class LogWindow(tk.Toplevel):
         try:
             if path is None or not path.parent.is_dir():
                 raise OSError()
-            os.startfile(path.parent)
+            open_folder(path.parent)
         except OSError:
             self.info.configure(text='无法打开日志目录，请检查目录是否存在')
 

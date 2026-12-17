@@ -1,4 +1,5 @@
 """可选异常飞书提醒：持久防重，独立有界发送，接口接收不等于已读。"""
+from platform_support import worker_command
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone, date
 import hashlib
@@ -128,7 +129,7 @@ class EventNotifier:
                 self.sender(hook,secret,text)
                 state='accepted'
             else:
-                command=[sys.executable,'-c','from event_notifications import _process_main; _process_main()']
+                command=worker_command('event')
                 with self._lock:
                     if not self.enabled or self._closed.is_set() or not self.settings[kind]:return
                     proc=subprocess.Popen(command,cwd=str(Path(__file__).parent),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,

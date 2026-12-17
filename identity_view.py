@@ -1,4 +1,5 @@
 """独立账号设置面板。所有Tk操作只在主线程执行。"""
+from platform_support import worker_command
 from datetime import datetime
 from pathlib import Path
 import queue
@@ -53,7 +54,7 @@ class IdentityPanel(ttk.Frame):
     def qr_login(self):
         if self.process and self.process.poll() is None:
             self.status.set('扫码窗口已打开');return
-        self.process=subprocess.Popen([sys.executable,str(Path(__file__).with_name('login.pyw'))],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        self.process=subprocess.Popen(worker_command('login'),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         self.status.set('请在扫码窗口完成学校认证')
 
     def validate(self):

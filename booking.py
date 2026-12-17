@@ -18,6 +18,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import requests
+from platform_support import data_root
 
 from xdty_booking.api import ApiClient, XdtyApi
 from diagnostics import logger, register_secrets, business_result
@@ -114,7 +115,7 @@ class Booking:
         self._prepared = None
         self._prepared_at = 0
         self._court_rotation = {}
-        self.state_path = Path(state_path or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Fitness" / "orders.sqlite3")
+        self.state_path = Path(state_path or data_root() / "orders.sqlite3")
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             with self._db() as db:

@@ -1,4 +1,5 @@
 import ctypes
+import sys
 import io
 import logging
 import queue
@@ -67,7 +68,8 @@ def tick():
 
 
 if __name__ == "__main__":
-    ctypes.windll.user32.SetProcessDPIAware()
+    if sys.platform == 'win32':
+        ctypes.windll.user32.SetProcessDPIAware()
     root = tk.Tk()
     root.title("翔安校区健身房 · 厦门大学统一认证")
     root.config(bg="white", padx=30, pady=20)

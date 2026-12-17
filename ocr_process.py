@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from platform_support import worker_command
 
 
 def serve():
@@ -50,10 +51,11 @@ class IsolatedSolver:
         # Same Windows venv launch convention as multiprocessing.popen_spawn_win32.
         # The Popen handle owns the model itself, not a venv redirector.
         return subprocess.Popen(
-            [sys._base_executable, "-B", "-X", "utf8", "-u", str(Path(__file__).resolve())],
-            env=dict(os.environ, __PYVENV_LAUNCHER__=sys.executable),
+            worker_command('ocr'),
+            env=(dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
+                 if sys.platform == 'win32' else dict(os.environ)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def _exchange(self, proc, timeout, data=None):
         alarm = threading.Timer(timeout, stop_owned_process, (proc,))

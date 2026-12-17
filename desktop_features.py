@@ -7,6 +7,7 @@ import re
 import tkinter as tk
 from tkinter import ttk, messagebox
 from auth import load, save
+from platform_support import data_root
 from policies import SlotPolicy, now
 from scheduling import Plan
 from statistics_store import StatisticsStore
@@ -76,11 +77,11 @@ class DesktopFeatures:
         from notification_channels_view import NotificationChannelsView
         from types import SimpleNamespace
         self.windows_ready=False
-        self.channel_hub=NotificationHub(Path(os.environ['LOCALAPPDATA'])/'Fitness'/'notification-channels.sqlite3',storage=SimpleNamespace(load=app.storage_load,save=app.storage_save),windows_provider=self.windows_notice)
+        self.channel_hub=NotificationHub(data_root()/'notification-channels.sqlite3',storage=SimpleNamespace(load=app.storage_load,save=app.storage_save),windows_provider=self.windows_notice)
         NotificationChannelsView(pages['系统设置'],self.channel_hub,on_changed=self.prepare_channels).pack(fill='x',padx=12,pady=12)
         from event_notifications import EventNotifier
         from event_notifications_view import EventNotificationsView
-        self.event_notifier=EventNotifier(Path(os.environ["LOCALAPPDATA"])/"Fitness"/"event-notifications.sqlite3")
+        self.event_notifier=EventNotifier(data_root()/"event-notifications.sqlite3")
         self.feishu_master=self.notifications.get()
         self.event_notifier.set_enabled(self.feishu_master)
         EventNotificationsView(pages["系统设置"],self.event_notifier).pack(fill="x",padx=12,pady=12)
@@ -90,7 +91,7 @@ class DesktopFeatures:
         self.stats_view.pack(fill="both",expand=True)
         from reminders import ReminderService
         from reminders_view import ReminderView
-        self.reminders=ReminderService(Path(os.environ["LOCALAPPDATA"])/"Fitness"/"reminders.sqlite3")
+        self.reminders=ReminderService(data_root()/"reminders.sqlite3")
         self.reminders.extra_sender=self.extra_reminder
         self.reminders.channel_enabled=self.reminder_channel_enabled
         self.reminders.booking_factory=self.new_reminder_booking
@@ -399,7 +400,7 @@ class DesktopFeatures:
 
     def get_store(self):
         if self.store is None:
-            self.store=StatisticsStore(Path(os.environ["LOCALAPPDATA"])/"Fitness"/"availability.sqlite3")
+            self.store=StatisticsStore(data_root()/"availability.sqlite3")
         return self.store
 
     def record(self,slots):

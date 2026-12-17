@@ -27,6 +27,7 @@ class Bridge:
         self.closed = False
         self.temp = tempfile.TemporaryDirectory(prefix='fitness-desktop-') if offline else None
         if self.temp:
+            os.environ['FITNESS_OFFLINE_STORAGE'] = '1'
             os.environ['LOCALAPPDATA'] = self.temp.name
             import auth
             auth.ROOT = Path(self.temp.name)/'Fitness'/'private'
@@ -36,7 +37,7 @@ class Bridge:
             requests.sessions.Session.request = forbidden
         import diagnostics
         diagnostics.configure_logging()
-        from runtime_windows import SingleInstance
+        from runtime_platform import SingleInstance
         instance = SingleInstance()
         self.instance_name = instance.name
         if not instance.acquire():
@@ -52,7 +53,7 @@ class Bridge:
         from sports_desk import SportsDesk
         self.sports = SportsDesk(self.app)
         self.requests = queue.Queue(maxsize=128)
-        from runtime_windows import WindowsRuntime, WindowsNative, SingleInstance
+        from runtime_platform import WindowsRuntime, WindowsNative, SingleInstance
         owner = self
         class DesktopNative(WindowsNative):
             def startup(self, enabled, command):
@@ -160,7 +161,7 @@ class Bridge:
             slots=[dict(locked=a.slot_locks.get(s.date,{}).get(s.time,""),paid=s.price!=0,date=s.date,time=s.time,remaining=s.remaining,selected=s.selected,max_count=s.max_count,occupation=s.occupation,label=s.availability_label,area_name=s.area_name) for s in a.slots],
             plan=plan,orders={'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
             stats={'text':f.stats_view.text.get('1.0','end-1c'),'days':f.stats_view.days,'retention':f.stats_view.retention.get()},settings=settings,
-            logs={'all':all_log,'success':success,'error':read_exceptions()},runtime={'settings':self.runtime.settings,'status':self.runtime.status},
+            logs={'all':all_log,'success':success,'error':read_exceptions()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
             ui={'visible':self.visible,'page':self.page,'revision':self.revision})
 
     def editable(self):
@@ -204,6 +205,8 @@ class Bridge:
         if self.offline and action in ('login','validate_login','book_now','notification_test','notification_retry','identity_official','diagnostics'):
             raise ValueError('隔离验收禁止此网络或外部操作')
         if action=='snapshot':pass
+        elif action=='app_activate':self.show()
+        elif action=='app_exit':self.exit()
         elif action=='refresh':
             self.seed_slots() if self.offline else a.refresh()
         elif action=='start':
@@ -419,7 +422,10 @@ class Bridge:
         self.closed_sent=False
         if self.closed:
             respond({'closed':True,'error':'软件已运行，已请求恢复原窗口'});return
-        from web_entry import BrowserEntry
+        if sys.platform == 'darwin':
+            from web_entry_macos import BrowserEntry
+        else:
+            from web_entry import BrowserEntry
         browser = BrowserEntry(self.instance_name, self.requests)
         def browser_tick(first=False):
             try:

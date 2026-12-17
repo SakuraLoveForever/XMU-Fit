@@ -1,5 +1,6 @@
 """Independent PushPlus/Windows durable outbox. Feishu remains owned by the legacy app."""
 from contextlib import contextmanager
+from platform_support import worker_command
 from datetime import date,datetime,timedelta,timezone
 import hashlib
 import json
@@ -271,7 +272,7 @@ class NotificationHub:
                         verdict=self._reminder_check(metadata,channel)
                         if verdict!='allow':
                             result=verdict;return
-                    proc=subprocess.Popen([sys.executable,'-c','from notification_channels import _push_process; _push_process()'],cwd=str(Path(__file__).parent),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    proc=subprocess.Popen(worker_command('push'),cwd=str(Path(__file__).parent),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                     self._processes[identity]=proc
                 try:
                     out,_=proc.communicate(json.dumps(dict(token=token,title=title,text=body)).encode(),timeout=12)

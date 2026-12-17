@@ -1,5 +1,6 @@
 """本地诊断日志。只在程序入口显式初始化，导入与测试不创建真实日志。"""
 import importlib.metadata
+from platform_support import data_root
 from collections import deque
 import json
 import logging
@@ -82,7 +83,7 @@ def configure_logging(directory=None, *, max_bytes=1048576, backups=3):
     _reader = None
     _success_history = None
     _backups = backups
-    folder = Path(directory) if directory is not None else Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'Fitness' / 'logs'
+    folder = Path(directory) if directory is not None else data_root() / 'logs'
     _path = folder / 'fitness.log'
     for handler in logger.handlers[:]:
         logger.removeHandler(handler)
