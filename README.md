@@ -164,3 +164,18 @@ Windows 和 macOS 共用一个主分支。每次推送到 `main`，GitHub Action
 本项目复用了 [hechen-coder 的 XMU-Gym-reservation-script](https://github.com/hechen-coder/XMU-Gym-reservation-script/tree/5282ef3527da5546a815fe1f24f4494aedec4008) 中的学校接口流程，使用 [ddddocr](https://github.com/sml2h3/ddddocr) 进行本地识别。保留 [上游 MIT 声明](LICENSE.upstream) 和 [ddddocr 许可声明](LICENSE.ddddocr)。各依赖遵循各自许可，以上声明适用于相应的上游代码和资源。
 
 项目由个人维护，与厦门大学及其场馆管理方无隶属关系。使用中遇到问题，欢迎提供系统版本、复现步骤和脱敏后的错误提示。
+
+## Star 趋势
+
+<div align="center">
+  <a href="https://github.com/SakuraLoveForever/XMU-Fit/stargazers">
+    <img alt="XMU Fit 当前 GitHub Star 数" src="https://img.shields.io/github/stars/SakuraLoveForever/XMU-Fit?style=for-the-badge&amp;logo=github&amp;label=Stars&amp;color=6354D7">
+  </a>
+  <br><br>
+  <a href="https://www.star-history.com/#SakuraLoveForever/XMU-Fit&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=SakuraLoveForever/XMU-Fit&amp;type=date&amp;legend=top-left&amp;theme=dark">
+      <img alt="XMU Fit 的 GitHub Star 数量随时间的变化" width="720" src="https://api.star-history.com/svg?repos=SakuraLoveForever/XMU-Fit&amp;type=date&amp;legend=top-left">
+    </picture>
+  </a>
+</div>
