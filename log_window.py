@@ -1,6 +1,5 @@
 """按需打开的独立日志窗口。"""
 from platform_support import open_folder
-import os
 import tkinter as tk
 from tkinter import ttk
 from diagnostics import read_logs, read_exceptions, log_status, is_booking_success

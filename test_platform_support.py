@@ -60,6 +60,18 @@ class PlatformTests(unittest.TestCase):
             auth.clear('platform-test')
             self.assertEqual(auth.load('platform-test'), {})
 
+    @unittest.skipUnless(sys.platform == 'darwin' and os.environ.get('FITNESS_KEYCHAIN_TEST') == '1',
+                         'Requires a disposable macOS CI keychain')
+    def test_real_mac_keychain_roundtrip(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(auth, 'ROOT', Path(temp)), patch.dict(os.environ, FITNESS_OFFLINE_STORAGE='0'):
+            try:
+                auth.save('ci-platform-test', {'synthetic': 'test-only'})
+                self.assertEqual(auth.load('ci-platform-test'), {'synthetic': 'test-only'})
+                self.assertFalse(list(Path(temp).iterdir()))
+            finally:
+                auth.clear('ci-platform-test')
+            self.assertEqual(auth.load('ci-platform-test'), {})
+
     @unittest.skipUnless(sys.platform == 'win32', 'Windows DPAPI regression')
     def test_windows_dpapi_file_roundtrip(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(auth, 'ROOT', Path(temp)):

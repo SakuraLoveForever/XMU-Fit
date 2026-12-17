@@ -8,7 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export LOCALAPPDATA="$work/profile"
 mkdir -p "$LOCALAPPDATA"
-python -m unittest test_captcha_solver test_booking test_desktop_bridge
+python -m unittest test_captcha_solver test_booking test_desktop_bridge test_runtime_macos test_platform_support
 npm --prefix desktop run build -- --mode browser --outDir web
 app="$work/image/XMU Fit.app"
 contents="$app/Contents"

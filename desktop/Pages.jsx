@@ -733,7 +733,7 @@ function SecretInput({ field, label, configured, value, onChange, run, busy, res
   </span>;
 }
 
-function Notifications({ settings, run, busy, visible }) {
+function Notifications({ settings, run, busy, visible, systemName }) {
   const [v, set, reset] = useDraft(settings.channels || {}),
     [token, setToken] = useState(""),
     [hook, setHook] = useState(""),
@@ -796,7 +796,7 @@ function Notifications({ settings, run, busy, visible }) {
             清除飞书凭据
           </button>
         </Actions>
-        <NoticeActions channel="feishu" run={run} busy={busy} />
+        <NoticeActions systemName={systemName} channel="feishu" run={run} busy={busy} />
       </Card>
       <Card
         title="微信与系统通知"
@@ -809,7 +809,7 @@ function Notifications({ settings, run, busy, visible }) {
           onChange={(x) => set("pushplus", x)}
         />
         <Toggle
-          label="系统通知"
+          label={`${systemName} 系统通知`}
           checked={v.windows}
           onChange={(x) => set("windows", x)}
         />
@@ -830,7 +830,7 @@ function Notifications({ settings, run, busy, visible }) {
           <div className="p-matrix-head">
             <span>通知内容</span>
             <span>微信</span>
-            <span>系统</span>
+            <span>{systemName}</span>
           </div>
           {Object.entries({
             booking_success: "预约成功",
@@ -843,7 +843,7 @@ function Notifications({ settings, run, busy, visible }) {
                 <input
                   key={c}
                   type="checkbox"
-                  aria-label={`${label} ${c === "pushplus" ? "微信" : "系统"}`}
+                  aria-label={`${label} ${c === "pushplus" ? "微信" : systemName}`}
                   checked={!!v.categories?.[key]?.[c]}
                   onChange={(e) =>
                     nested("categories", key, c, e.target.checked)
@@ -859,7 +859,7 @@ function Notifications({ settings, run, busy, visible }) {
             <div className="p-matrix-head">
               <span>异常事件</span>
               <span>微信</span>
-              <span>系统</span>
+              <span>{systemName}</span>
             </div>
             {Object.entries(EVENTS).map(([key, label]) => (
               <div key={key}>
@@ -868,7 +868,7 @@ function Notifications({ settings, run, busy, visible }) {
                   <input
                     key={c}
                     type="checkbox"
-                    aria-label={`${label} ${c === "pushplus" ? "微信" : "系统"}`}
+                    aria-label={`${label} ${c === "pushplus" ? "微信" : systemName}`}
                     checked={!!v.events?.[key]?.[c]}
                     onChange={(e) => nested("events", key, c, e.target.checked)}
                   />
@@ -914,8 +914,8 @@ function Notifications({ settings, run, busy, visible }) {
         <p className="p-status">
           {v.status?.pushplus} {v.status?.windows}
         </p>
-        <NoticeActions channel="pushplus" run={run} busy={busy} />
-        <NoticeActions channel="windows" run={run} busy={busy} />
+        <NoticeActions systemName={systemName} channel="pushplus" run={run} busy={busy} />
+        <NoticeActions systemName={systemName} channel="windows" run={run} busy={busy} />
         <p className="p-note">
           平台或系统接收不等于手机送达或已读。未知送达不会自动重发。
         </p>
@@ -926,11 +926,11 @@ function Notifications({ settings, run, busy, visible }) {
     </div>
   );
 }
-function NoticeActions({ channel, run, busy }) {
+function NoticeActions({ channel, run, busy, systemName }) {
   return (
     <div className="p-notice-actions">
       <span>
-        {{ feishu: "飞书", pushplus: "微信", windows: "系统" }[channel]}
+        {{ feishu: "飞书", pushplus: "微信", windows: systemName }[channel]}
       </span>
       <button
         disabled={busy}
@@ -982,7 +982,7 @@ function EventSettings({ source, run, busy }) {
     </Card>
   );
 }
-function Reminders({ source, run, busy }) {
+function Reminders({ source, run, busy, systemName }) {
   const [v, set, reset] = useDraft(source || {});
   return (
     <Card
@@ -1008,7 +1008,7 @@ function Reminders({ source, run, busy }) {
         desktop: "程序内提示",
         feishu: "飞书机器人",
         wechat: "PushPlus 微信",
-        system: "系统通知",
+        system: `${systemName} 系统通知`,
       }).map(([key, label]) => (
         <Toggle
           key={key}
@@ -1145,7 +1145,7 @@ function Account({ settings, runtime, run, busy }) {
             runtime?.platform === "darwin" ? "关闭窗口时收至菜单栏" : "关闭窗口时收至托盘",
             runtime?.platform === "darwin" ? "任务继续运行，可从顶部 FIT 菜单恢复窗口" : "任务继续运行，可从托盘恢复窗口",
           ],
-          startup: [`登录 ${runtime?.platform === "darwin" ? "macOS" : "Windows"} 后启动`, "仅修改当前用户的登录启动项"],
+          startup: [`登录 ${runtime?.platform === "darwin" ? "macOS" : "Windows"} 后启动`, runtime?.platform === "darwin" ? "仅修改当前用户的登录启动项" : "仅修改当前用户的开机启动项"],
           minimized: [runtime?.platform === "darwin" ? "启动后收至菜单栏" : "启动后最小化至托盘", "默认关闭"],
           prevent_sleep: ["活动任务期间防止系统休眠", "允许显示器自动熄灭"],
         }).map(([key, [label, help]]) => (
@@ -1189,6 +1189,7 @@ function Account({ settings, runtime, run, busy }) {
 function Settings({ s, run, busy }) {
   const [tab, setTab] = useState(s.initialTab || "policy"),
     settings = s.settings || {},
+    systemName = s.runtime?.platform === "darwin" ? "macOS" : "Windows",
     currentTab =
       s.verify &&
       ["policy", "notifications", "reminders", "account"].includes(s.verifyTab)
@@ -1225,15 +1226,15 @@ function Settings({ s, run, busy }) {
         />
       </div>
       <div hidden={currentTab !== "notifications"}>
-        <Notifications settings={settings} run={run} busy={busy} visible={currentTab === "notifications"} />
+        <Notifications systemName={systemName} settings={settings} run={run} busy={busy} visible={currentTab === "notifications"} />
       </div>
       <div hidden={currentTab !== "reminders"}>
-        <Reminders source={settings.reminders} run={run} busy={busy} />
+        <Reminders systemName={systemName} source={settings.reminders} run={run} busy={busy} />
       </div>
       <div hidden={currentTab !== "account"}>
         <Account
           settings={settings}
-          runtime={{ ...s.runtime?.settings, status: s.runtime?.status }}
+          runtime={{ ...s.runtime?.settings, status: s.runtime?.status, platform: s.runtime?.platform }}
           run={run}
           busy={busy}
         />

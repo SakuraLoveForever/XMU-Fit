@@ -1,10 +1,15 @@
 """PyInstaller console entry. All workers use the same bundled interpreter."""
 from pathlib import Path
+import os
+import time
 import runpy
 import sys
 
 
 def main():
+    # Use the campus timezone consistently for Tk, the bridge and all workers.
+    os.environ["TZ"] = "Asia/Shanghai"
+    time.tzset()
     mode = sys.argv[1] if len(sys.argv) > 1 else ''
     if mode.endswith('-worker'):
         del sys.argv[1]
