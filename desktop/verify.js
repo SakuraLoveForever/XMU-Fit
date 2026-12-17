@@ -1,3 +1,4 @@
+import {flushSync} from "react-dom";
 import {toggleTime, shifted, updateRule, rulesOf, beijingMinute} from "./policy";
 // Runs only when the native executable starts its isolated --verify controller.
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -196,11 +197,18 @@ async function verifyLaunchSetting(state, update, call) {
   }
   return ["default-on", "saved-off", "restored-on", "other-settings-unchanged"];
 }
-export async function verify({ go, update, call, s, nav, setFollow, setLogKind }) {
+export async function verify({ go: navigate, update: publish, call, s, nav, setFollow: follow, setLogKind: logKind }) {
+  // This module is called only by the isolated native verification harness.
+  // Commit React state before inspecting DOM, including the effects which sync drafts.
+  const update = state => flushSync(() => publish(state));
+  const setFollow = value => flushSync(() => follow(value));
+  const setLogKind = value => flushSync(() => logKind(value));
+  const render = (state, page) => flushSync(() => { publish(state); navigate(page); });
   if (!s.offline || s.slots.length !== 14) throw Error("offline bridge");
   const report = {
     dpr: devicePixelRatio,
     cases: [],
+    errors: [],
     reduced: matchMedia("(prefers-reduced-motion:reduce)").matches,
   };
   const day = s.dates[0],
@@ -303,9 +311,13 @@ export async function verify({ go, update, call, s, nav, setFollow, setLogKind }
             completed: [day],
             status: "订单结果未知，请核对官方预约记录。".repeat(5),
           });
-        update(state);
-        go(page);
+        let row;
+        try {
+        render(state, page);
         await delay(75);
+        const currentPage = document.querySelector('aside nav [aria-current="page"]')?.textContent;
+        if (currentPage !== nav.find(([key]) => key === page)?.[1])
+          throw Error("render page " + JSON.stringify({expected:page,currentPage}));
         if (!document.querySelector("main")) throw Error("render " + name);
         if (name === "notifications") {
           const details = document.querySelector("details");
@@ -326,17 +338,32 @@ export async function verify({ go, update, call, s, nav, setFollow, setLogKind }
           document.querySelector(".sports-picker").open = true;
           await delay(100);
         }
-        const row = measure(name);
+        row = measure(name);
         if (name === "plan") {
-          const count = selector => document.querySelectorAll(selector).length;
-          if (count('.rule-day-picker .plan-picker-tabs button') !== 2 ||
-              count('.rule-day-picker .p-weekdays button') !== 7 ||
-              count('.rule-day-picker .p-weekdays [aria-pressed="true"]') !== 1 ||
-              count('.plan-exceptions input[type="date"]') !== 1 ||
-              count('.plan-exception-list li') !== 2 ||
-              count('.rule-time-picker button[aria-pressed="true"]') !== 2 ||
-              count('main input[type="text"],main input:not([type])'))
-            throw Error("plan picker controls");
+          const selectors = [
+            ['.rule-day-picker .plan-picker-tabs button', 2],
+            ['.rule-day-picker .p-weekdays button', 7],
+            ['.rule-day-picker .p-weekdays [aria-pressed="true"]', 1],
+            ['.plan-exceptions input[type="date"]', 1],
+            ['.plan-exception-list li', 2],
+            ['.rule-time-picker button[aria-pressed="true"]', 2],
+            ['main input[type="text"],main input:not([type])', 0],
+          ];
+          const counts = selectors.map(([selector, expected]) => ({
+            selector, expected, count: document.querySelectorAll(selector).length,
+          }));
+          row.planPickerDiagnostics = {
+            counts,
+            inputs: [...document.querySelectorAll("main input")].map(input => ({
+              tag: input.tagName, typeAttribute: input.getAttribute("type"), type: input.type,
+              label: input.getAttribute("aria-label"), value: input.value,
+            })),
+            ruleButtons: [...document.querySelectorAll(".rule-day-picker button,.rule-time-picker button")]
+              .map(button => ({text: button.textContent, type: button.type,
+                pressed: button.getAttribute("aria-pressed")})),
+          };
+          if (counts.some(({count, expected}) => count !== expected))
+            throw Error("plan picker controls " + JSON.stringify(row.planPickerDiagnostics));
           row.planPickers=true;
         }
         if (name === "policy") {
@@ -437,9 +464,18 @@ export async function verify({ go, update, call, s, nav, setFollow, setLogKind }
         if (name === "active" && !document.querySelector("button.halt:enabled"))
           row.failures.push("stop");
         report.cases.push(row);
+        } catch (error) {
+          const failure = {name, page, width: innerWidth, height: innerHeight, error: String(error)};
+          report.errors.push(failure);
+          row ||= {name, width: innerWidth, height: innerHeight, focus: 0, minContrast: 21, failures: []};
+          row.failures.push(["exception", String(error)]);
+          if (!report.cases.includes(row)) report.cases.push(row);
+        }
       }
     }
   }
+  if (report.errors.length)
+    report.failed = report.errors.map(({name, width, height, error}) => `${name} ${width}x${height}: ${error}`).join("\n");
   report.motion = getComputedStyle(
     document.querySelector(".content"),
   ).animationName;
