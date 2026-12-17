@@ -1,0 +1,125 @@
+"""A private OCR process keeps native DLL loading out of the tray and Tk process."""
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+
+def serve():
+    # Reserve a private copy of stdout for the protocol, including during DLL imports.
+    with os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as out:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        from captcha_solver import CaptchaSolver
+        from booking import CaptchaError
+        model = CaptchaSolver()
+        out.write(b"ready\n")
+        while header := sys.stdin.buffer.read(4):
+            size, = struct.unpack("!I", header)
+            if not 0 < size <= 2_000_000:
+                return
+            image = sys.stdin.buffer.read(size)
+            if len(image) != size:
+                return
+            try:
+                result = model.solve(image).encode("ascii")
+            except CaptchaError:
+                result = b"invalid"
+            out.write(result + b"\n")
+
+
+if __name__ == "__main__":
+    serve()
+    sys.exit(0)
+
+
+from booking import CaptchaError, SafeError
+from diagnostics import logger
+from process_lifecycle import stop_owned_process
+
+
+class IsolatedSolver:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._child = None
+
+    def _spawn(self):
+        # Same Windows venv launch convention as multiprocessing.popen_spawn_win32.
+        # The Popen handle owns the model itself, not a venv redirector.
+        return subprocess.Popen(
+            [sys._base_executable, "-B", "-X", "utf8", "-u", str(Path(__file__).resolve())],
+            env=dict(os.environ, __PYVENV_LAUNCHER__=sys.executable),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def _exchange(self, proc, timeout, data=None):
+        alarm = threading.Timer(timeout, stop_owned_process, (proc,))
+        alarm.daemon = True
+        alarm.start()
+        try:
+            if data is not None:
+                proc.stdin.write(struct.pack("!I", len(data)) + data)
+                proc.stdin.flush()
+            reply = proc.stdout.readline(16)
+            if not reply.endswith(b"\n"):
+                raise OSError("model unavailable")
+            return reply.rstrip()
+        finally:
+            alarm.cancel()
+
+    def _discard(self):
+        proc, self._child = self._child, None
+        if proc is not None:
+            stop_owned_process(proc)
+            for stream in (proc.stdin, proc.stdout):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def _ready(self):
+        if self._closed.is_set():
+            raise SafeError("本地验证码模型已关闭")
+        if self._child is not None and self._child.poll() is None:
+            return
+        self._discard()
+        started = time.monotonic()
+        try:
+            self._child = self._spawn()
+            if self._closed.is_set() or self._exchange(self._child, 45) != b"ready":
+                raise OSError("model unavailable")
+        except OSError:
+            self._discard()
+            raise SafeError("本地验证码模型加载失败或超时，请重试") from None
+        logger.info("验证码模型已加载 elapsed_ms=%.1f", (time.monotonic()-started)*1000)
+
+    def warmup(self):
+        with self._lock:
+            self._ready()
+
+    def solve(self, image_bytes):
+        if not isinstance(image_bytes, bytes) or not 0 < len(image_bytes) <= 2_000_000:
+            raise CaptchaError("验证码图片无效")
+        with self._lock:
+            self._ready()
+            try:
+                result = self._exchange(self._child, 10, image_bytes)
+            except OSError:
+                self._discard()
+                raise CaptchaError("本地验证码模型未响应") from None
+            if len(result) != 4 or not result.isalnum():
+                raise CaptchaError("验证码未识别出四位有效字符")
+            return result.decode("ascii").lower()
+
+    def close(self):
+        # Interrupt pending reads before waiting for the worker's lock.
+        self._closed.set()
+        stop_owned_process(self._child)
+        if self._lock.acquire(blocking=False):
+            try:
+                self._discard()
+            finally:
+                self._lock.release()

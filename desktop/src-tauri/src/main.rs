@@ -1,0 +1,99 @@
+#![windows_subsystem = "windows"]
+use serde_json::{json, Value};
+use std::{env, io::{BufRead,BufReader,Write}, os::windows::process::CommandExt,
+    process::{Command,Stdio}, sync::mpsc, time::Duration};
+use tauri::{Manager,WebviewWindow};
+
+type Reply=Result<Value,String>;
+type Job=(Value,Option<mpsc::Sender<Reply>>);
+struct Link { tx:mpsc::Sender<Job>, verify:bool }
+
+#[tauri::command]
+async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)->Reply{
+    if window.label()!="main" {return Err("窗口无效".into())}
+    if payload["action"]=="verify_size" && link.verify {
+        let size=if payload["standard"]==true {(1080.,800.)} else if payload["compact"]==true {(660.,620.)}else{(860.,760.)};
+        let zoom=if env::args().nth(2).as_deref()==Some("150"){1.5}else{1.0};
+        window.set_zoom(zoom).map_err(|_|"无法缩放")?;
+        window.set_size(tauri::LogicalSize::new(size.0*zoom,size.1*zoom)).map_err(|_|"无法调整尺寸")?;
+        return Ok(json!(true))
+    }
+    if payload["action"]=="verify_result" && link.verify {
+        // Only the isolated harness writes reports, never production data.
+        std::fs::write(env::temp_dir().join(format!("fitness-{}.json",std::process::id())),payload["report"].to_string()).map_err(|_|"报告写入失败")?;
+        return Ok(json!(true))
+    }
+    let (tx,rx)=mpsc::channel();
+    link.tx.send((payload,Some(tx))).map_err(|_|"本机服务已断开，请退出后重新启动")?;
+    tauri::async_runtime::spawn_blocking(move||rx.recv()).await.map_err(|_|"请求中断")?
+        .map_err(|_|"本机服务已退出")?
+}
+
+fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box<dyn std::error::Error>> {
+    let exe=env::current_exe()?;
+    let root=exe.ancestors().find(|p|p.join("desktop_bridge.py").is_file()).ok_or("backend missing")?;
+    let mut cmd=Command::new(root.join(".venv/Scripts/python.exe"));
+    cmd.current_dir(root).args(["-X","utf8","-u","desktop_bridge.py"])
+       .env("FITNESS_DESKTOP_EXE",&exe).creation_flags(0x08000000)
+       .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if verify {cmd.arg("--offline");}
+    let mut child=cmd.spawn()?;
+    let mut input=child.stdin.take().unwrap();
+    let mut output=BufReader::new(child.stdout.take().unwrap());
+    let mut revision=None;
+    loop {
+        let (payload,reply)=match rx.recv_timeout(Duration::from_millis(1000)){
+            Ok(job)=>job,
+            Err(mpsc::RecvTimeoutError::Timeout)=>(json!({"action":"snapshot"}),None),
+            Err(_)=>break
+        };
+        let mut line=String::new();
+        if writeln!(input,"{}",payload).is_err() || output.read_line(&mut line)?==0 {
+            if !child.wait()?.success(){return Err("backend failed".into())}
+            break
+        }
+        let mut state:Value=serde_json::from_str(&line)?;
+        if state["closed"]==true {
+            if let Some(tx)=reply {let _=tx.send(Ok(state));}
+            break
+        }
+        if verify {state["verify"]=json!(true);}
+        else if let Some(visible)=state["ui"]["visible"].as_bool(){
+            let current=(visible,state["ui"]["revision"].as_u64());
+            if revision!=Some(current){
+                if visible {window.show()?;window.unminimize()?;window.set_focus()?;}
+                else {window.hide()?;}
+                revision=Some(current);
+            }
+        }
+        if let Some(tx)=reply {let _=tx.send(Ok(state));}
+    }
+    drop(input);
+    child.wait()?;
+    window.app_handle().exit(0);
+    Ok(())
+}
+fn main(){
+    let verify=env::args().nth(1).as_deref()==Some("--verify");
+    let (tx,rx)=mpsc::channel::<Job>();
+    tauri::Builder::default()
+        .manage(Link{tx:tx.clone(),verify})
+        .invoke_handler(tauri::generate_handler![request])
+        .setup(move|app|{
+            let window=app.get_webview_window("main").unwrap();
+            std::thread::spawn(move||{
+                if serve(window.clone(),rx,verify).is_err(){
+                    if verify {window.app_handle().exit(2);}
+                    else {let _=window.show();let _=window.set_focus();}
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(move|_,event|{
+            if let tauri::WindowEvent::CloseRequested{api,..}=event {
+                if tx.send((json!({"action":"window_close"}),None)).is_ok(){api.prevent_close();}
+            }
+        })
+        .run(tauri::generate_context!()).expect("desktop runtime");
+}
+

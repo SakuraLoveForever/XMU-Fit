@@ -1,0 +1,7 @@
+requests==2.34.2
+pillow==12.2.0
+pywin32==312
+ddddocr==1.6.1
+onnxruntime==1.32.0
+numpy==2.5.5
+opencv-python==5.1.0.95

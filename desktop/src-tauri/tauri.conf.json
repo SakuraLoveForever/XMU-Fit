@@ -1,0 +1,25 @@
+{
+  "productName": "厦大体育预约",
+  "version": "1.0.0",
+  "identifier": "cn.xmufit.desktop",
+  "build": { "frontendDist": "../dist" },
+  "app": {
+    "windows": [
+      {
+        "title": "厦大体育预约   /   XMU FIT",
+        "width": 1080,
+        "height": 800,
+        "minWidth": 660,
+        "minHeight": 620,
+        "center": true,
+        "visible": false,
+        "theme": "Dark",
+        "backgroundColor": "#0d0f15"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icon.ico"] }
+}

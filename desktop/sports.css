@@ -1,0 +1,108 @@
+.sports-picker {
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 14px;
+  min-width: 0;
+}
+.sports-picker summary {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 16px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.sports-picker summary::-webkit-details-marker { display: none; }
+.sports-picker summary:focus-visible,
+.sports-picker select:focus-visible,
+.sports-picker button:focus-visible {
+  outline: 2px solid var(--lavender);
+  outline-offset: 3px;
+}
+.sports-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--tint);
+  color: var(--lavender);
+}
+.sports-summary { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.sports-summary strong { font-size: 13px; font-weight: 600; }
+.sports-summary > span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.sports-change { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--lavender); flex-shrink: 0; }
+.sports-picker[open] .sports-change svg { transform: rotate(180deg); }
+.sports-body { padding: 0 16px 16px; }
+.sports-help { font-size: 12px; line-height: 1.7; color: var(--muted); margin: 0 0 14px; }
+.sports-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; }
+.sports-wide { grid-column: 1 / -1; }
+.sports-grid label { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.sports-grid label > span { font-size: 12px; color: var(--secondary); }
+.sports-grid select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--control-line);
+  border-radius: 9px;
+  background: var(--inset);
+  color: var(--ink);
+  font: inherit;
+  padding: 9px 10px;
+  font-size: 13px;
+  min-height: 40px;
+}
+.sports-grid select:disabled { opacity: .6; }
+.sports-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+.sports-actions button { min-height: 36px; font-size: 12px; white-space: normal; }
+.sports-refresh { color: var(--secondary); background: transparent; }
+.sports-error { font-size: 12px; color: var(--danger); margin: 12px 0 0; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .sports-grid { grid-template-columns: minmax(0,1fr); gap: 12px; }
+  .sports-actions { align-items: stretch; }
+}
+
+.hero h2 { max-width: 24ch; overflow-wrap: anywhere; }
+.p-order-body .cancel-order { margin-left: 12px; min-height: 32px; padding: 4px 10px; }
+.sports-mode {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+}
+.sports-mode legend { padding: 0 6px; color: var(--secondary); font-size: 12px; }
+.sports-grid .sports-mode label { flex-direction: row; align-items: flex-start; padding: 8px 0; gap: 10px; }
+.sports-mode input { accent-color: var(--lavender); margin: 3px 0; padding: 0; width: 14px; height: 14px; flex: 0 0 auto; }
+.sports-mode strong, .sports-mode small { display: block; font-size: 12px; line-height: 1.6; }
+.sports-mode small, .sports-mode p { color: var(--muted); font-size: 12px; line-height: 1.7; }
+.sports-mode p { margin: 8px 0 0; }
+.sports-mode:disabled { opacity: .6; }
+.sports-presets { display: grid; gap: 8px; margin-bottom: 16px; }
+.sports-presets > p { margin-bottom: 0; }
+.sports-preset {
+  display: flex; align-items: stretch; min-width: 0; gap: 8px;
+  background: var(--inset); border: 1px solid var(--line); border-radius: 9px; padding: 4px;
+}
+.sports-preset-load { display: block; text-align: left; flex: 1; min-width: 0; padding: 7px 8px; background: transparent; }
+.sports-preset-load strong, .sports-preset-load span { display: block; overflow-wrap: anywhere; white-space: normal; }
+.sports-preset-load strong { color: var(--secondary); font-size: 12px; line-height: 1.6; }
+.sports-preset-load span { color: var(--muted); font-size: 11px; line-height: 1.7; margin-top: 2px; }
+.sports-preset-save { flex: 0 0 auto; align-self: center; color: var(--lavender); padding: 8px; font-size: 12px; }
+.sports-preset-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.sports-preset-confirm span { flex: 1 1 180px; line-height: 1.7; }
+.sports-preset-confirm button { color: var(--lavender); font-size: 12px; min-height: 32px; }
+.daily-limit {
+  margin: 12px 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--panel);
+}
+.daily-limit label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.daily-limit input { width: 16px; height: 16px; padding: 0; margin: 0; flex-shrink: 0; }
+.daily-limit label span { color: var(--secondary); font-size: 13px; font-weight: 600; }
+.daily-limit p { margin: 6px 0 0 26px; font-size: 12px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }

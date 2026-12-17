@@ -1,0 +1,204 @@
+"""只读官方预约适配。状态映射来自 2026-12-17 只读官方响应schema，未知状态保守处理。"""
+from dataclasses import dataclass, replace
+from datetime import datetime
+import re
+
+class OrdersError(Exception):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
+
+@dataclass(frozen=True)
+class OfficialOrder:
+    order_id: str
+    order_num: str
+    date: str
+    time: str
+    week: str
+    campus: str
+    venue: str
+    stadium_id: str
+    venue_id: str
+    area_id: str
+    state: str
+    status_text: str
+    whole_cancelled: bool = False
+
+    @property
+    def is_gym(self):
+        if self.stadium_id and self.stadium_id != '16':return False
+        if self.venue_id and self.venue_id != '14':return False
+        if '思明' in self.venue:return False
+        return (self.stadium_id == '16' and self.venue_id in ('', '14')) or ('翔安' in self.venue and '健身' in self.venue)
+
+    @property
+    def public_details(self):
+        return '\n'.join((f'日期：{self.date} {self.week}', f'时段：{self.time}', f'校区：{self.campus}', f'场馆：{self.venue}', f'状态：{self.status_text}'))
+
+@dataclass(frozen=True)
+class OrderSnapshot:
+    records: tuple
+    complete: bool
+    pages: int
+    warning: str = ''
+    # A monitoring projection may establish a lock, never clear one.
+    history_omitted: bool = False
+
+    @property
+    def active_count(self):
+        return sum(r.state == 'active' for r in self.records)
+
+@dataclass(frozen=True)
+class ReconcileResult:
+    snapshot: OrderSnapshot
+    confirmed: tuple = ()
+    unlocked: tuple = ()
+
+
+def _text(value):
+    # UI accepts only bounded scalar business fields, never a raw response.
+    return str(value)[:160] if isinstance(value, (str, int, float)) else ''
+
+
+def _state(raw):
+    label = _text(raw.get('audit_status_text') or raw.get('status_name') or raw.get('audit_status_name') or raw.get('status_text'))
+    code = raw.get('audit_status')
+    # Read-only school schema verified 2026-12-17: 1=已预约, 2=已核销, 3=已取消, 4=未核销.
+    if label in ('已取消', '已撤销', '预约已取消') or code in (3, '3'):
+        return 'cancelled', label or '已取消'
+    if label in ('已结束', '已完成', '已过期', '已核销') or code in (2, '2'):
+        return 'ended', label or '已核销'
+    if code == 1 or code == '1':
+        return 'active', '有效预约'
+    return 'unknown', '待核对（' + (label or _text(code) or '未知状态') + '）'
+
+
+def _record(raw, detail):
+    state, label = _state(raw)
+    # audit_status describes the order header. A single cancelled court can
+    # coexist with active siblings under the same header.
+    if 'status' in detail:
+        code = detail['status']
+        if code in (3, '3'):
+            state, label = 'cancelled', '已取消'
+        elif code in (2, '2'):
+            state, label = 'ended', '已核销'
+        elif code not in (1, '1'):
+            # Per-detail 1/2/3 are verified; 4 remains unverified no-show. Preserve the lock for
+            # unfamiliar detail states even when the header looks active.
+            state, label = 'unknown', '待核对（场次状态无法确认）'
+    merged = {**raw, **detail}
+    day = _text(merged.get('date'))
+    if day and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+        raise OrdersError('data', '官方预约日期格式异常')
+    return OfficialOrder(_text(raw.get('order_id')), _text(raw.get('order_num')), day,
+        _text(merged.get('interval_time')), _text(merged.get('week_msg') or merged.get('week')),
+        _text(merged.get('campus_name')) or ('翔安' if '翔安' in _text(merged.get('stadium_name')) else ('思明' if '思明' in _text(merged.get('stadium_name')) else '待核对')),
+        ' / '.join(dict.fromkeys(_text(merged.get(k)) for k in ('stadium_name','venue_name','project_name','area_name') if _text(merged.get(k)))),
+        _text(merged.get('stadium_id')), _text(merged.get('venue_id')), _text(merged.get('area_id')), state, label)
+
+
+def _whole_cancelled(raw, payload):
+    # The school removes all detail rows after cancelling an entire order.
+    # Both headers must explicitly confirm cancellation and the same identity.
+    return (raw.get('audit_status') in (3,'3') and
+            raw.get('audit_status_text') == '已取消' and
+            payload.get('audit_status') in (3,'3') and
+            payload.get('audit_status_text') in (None,'','已取消') and
+            all(_text(raw.get(key)) and _text(raw.get(key)) == _text(payload.get(key))
+                for key in ('order_id','order_num')))
+
+
+def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None):
+    """Always exhaust pagination. Only the monitor may omit inactive history."""
+    pending, seen, fingerprints = [], set(), set()
+    complete = True
+    warning = ''
+    full = monitor_ids is None
+    for page in range(1, max_pages + 1):
+        if progress:
+            progress(f"正在核对官方预约 · 第 {page} 页")
+        try:
+            response = api.my_subscribe(page=page)
+        except Exception:
+            raise OrdersError('offline', '官方预约查询网络异常；未解除任何防重') from None
+        if not isinstance(response, dict) or response.get('status') != 1:
+            info = str(response.get('info', '')) if isinstance(response, dict) else ''
+            if any(s in info for s in ('登录', '认证', '会话')):
+                raise OrdersError('expired', '登录已过期，请重新认证')
+            raise OrdersError('data', '官方预约接口返回异常；未解除任何防重')
+        rows = response.get('data')
+        if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+            raise OrdersError('data', '官方预约列表格式异常')
+        if not rows:
+            break
+        fingerprint = repr(rows)
+        if fingerprint in fingerprints:
+            complete, warning = False, '服务器重复返回分页；保留防重，请人工核对'
+            break
+        fingerprints.add(fingerprint)
+        new_ids = 0
+        for raw in rows:
+            order_id = _text(raw.get('order_id'))
+            if not order_id:
+                complete = False
+                continue
+            identity = (order_id, _text(raw.get('order_num')))
+            if identity in seen:
+                continue
+            new_ids += 1
+            seen.add(identity)
+            state = _state(raw)[0]
+            if not full and state == 'cancelled' and order_id in monitor_ids:
+                full = True
+            # 未核销 remains unknown for cancellation conflict checks. It is
+            # never converted into an ended/cancelled order.
+            historical = state in ('ended', 'cancelled') or (
+                state == 'unknown' and raw.get('audit_status') in (4, '4')
+                and raw.get('audit_status_text') == '未核销')
+            pending.append((raw, historical))
+        if not new_ids:
+            complete, warning = False, '分页未增加记录；保留防重'
+            break
+    else:
+        complete, warning, page = False, '分页达到安全上限；保留防重', max_pages
+    selected = [raw for raw, historical in pending if full or not historical]
+    if on_records:
+        # List status is official, while this projection never permits unlocks.
+        selected.sort(key=lambda raw: _state(raw)[0] != 'active')
+        on_records(tuple(_record(raw, {}) for raw in selected))
+    records = []
+    for index, raw in enumerate(selected, 1):
+        if progress:
+            progress(f"正在核对订单详情 · {index}/{len(selected)}")
+        try:
+            res = api.order_details(_text(raw.get('order_id')), _text(raw.get('order_num')))
+            if not isinstance(res, dict) or res.get('status') != 1 or not isinstance(res.get('data'), dict):
+                raise ValueError()
+            payload = res['data']
+            details = payload.get('details', [])
+            if not isinstance(details, list) or any(not isinstance(d, dict) for d in details):
+                raise ValueError()
+            if not details:
+                if not _whole_cancelled(raw,payload):
+                    raise ValueError()
+                context = {key:value for key,value in payload.items() if key not in ('status','details')}
+                record = _record(raw,context)
+                records.append(replace(record,date='',time='',area_id='',whole_cancelled=True))
+            for d in details:
+                # payload.status belongs to the header, never to a court.
+                context = {key:value for key,value in payload.items() if key not in ('status','details')}
+                record = _record(raw, {**context, **d})
+                if monitor_ids is not None and record.state == 'active' and not record.date:
+                    complete = False
+                records.append(record)
+        except OrdersError:
+            raise
+        except Exception:
+            complete = False
+            records.append(_record(raw, {}))
+        if on_records:
+            on_records(tuple(records) + tuple(_record(raw, {}) for raw in selected[index:]))
+    if not complete and not warning:
+        warning = '官方订单详情不全；保留防重，请人工核对'
+    return OrderSnapshot(tuple(records), complete, page, warning, len(selected) != len(pending))

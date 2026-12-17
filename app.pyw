@@ -1,0 +1,1237 @@
+"""厦大翔安健身房桌面控制台。所有预约操作由 booking 的 HTTP 接口完成。"""
+from __future__ import annotations
+
+from dataclasses import asdict, replace
+from datetime import date as calendar_date, timedelta
+import queue
+import time
+import re
+import subprocess
+import sys
+import threading
+from pathlib import Path
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from auth import load, save
+from booking import Booking, SafeError, RetryLater, Cancelled, Slot, notify, validate_hook
+from ocr_process import IsolatedSolver as CaptchaSolver
+from diagnostics import logger, register_secrets, configure_logging
+from log_window import LogWindow
+
+DEFAULT_TIME = "19:30-21:00"
+DEFAULT_POLL_SECONDS = 10
+PRIORITY_LABELS = {"latest": "较晚优先", "earliest": "较早优先"}
+
+
+def parse_poll_seconds(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise SafeError("查询间隔请输入大于 0 的整数秒")
+    text = str(value).strip()
+    if not re.fullmatch(r"[0-9]+", text):
+        raise SafeError("查询间隔请输入大于 0 的整数秒")
+    try:
+        seconds = int(text)
+    except ValueError:
+        raise SafeError("查询间隔请输入大于 0 的整数秒") from None
+    if seconds <= 0:
+        raise SafeError("查询间隔请输入大于 0 的整数秒")
+    return seconds
+
+
+class Selection:
+    def __init__(self, times=None, priority="latest"):
+        self.times = set([DEFAULT_TIME] if times is None else times)
+        self.priority = priority if isinstance(priority, str) and priority in PRIORITY_LABELS else "latest"
+
+    def candidate(self, slots, date):
+        candidates = [s for s in slots if s.date == date and s.time in self.times and s.remaining > 0]
+        choose = min if self.priority == "earliest" else max
+        return choose(candidates, key=lambda s: tuple(int(part) for boundary in s.time.split("-")
+                                                     for part in boundary.split(":")), default=None)
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("厦大体育 · 翔安健身房")
+        self.geometry("860x760")
+        self.minsize(660, 620)
+        self.configure(bg="#f3f6fa")
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.events = queue.Queue()
+        self.busy = False
+        self.draining = False
+        self.queued_action = ""
+        self._queued_request = None
+        self.monitoring = False
+        self.initializing = False
+        self.submitting = False
+        self._submission_token=None
+        self.generation = 0
+        self.timer = None
+        self.cancel_event = threading.Event()
+        self.solver = None
+        self._solver_lock = threading.Lock()
+        self._model_cache = None
+        self.notice_timer = None
+        self.notice_attempts = 0
+        self.notice_states = {}
+        self.log_window = None
+        self.client = None
+        self.slots = []
+        self.pending = None
+        self.notice_queue = []
+        self.completed_dates = set()
+        self.slot_locks = {}
+        self._tried_slots = set()
+        self.run_error = ""
+        self.target_dates = []
+        self.attempted_dates = set()
+        self._round_outcomes = {}
+        self.login_process = None
+        self.login_timer = None
+        self._closing=False
+        self.runtime = None
+        self.network_failures = 0
+        self.run_deadline = None
+        self.task_started = time.monotonic()
+        self.task_mode = "monitor"
+        self.last_poll_clock = None
+        self.storage_load = lambda name: load(name)
+        self.storage_save = lambda name,data: save(name,data)
+        settings = load("settings")
+        self.settings = settings if isinstance(settings, dict) else {}
+        try:
+            self.poll_seconds = parse_poll_seconds(self.settings.get("poll_seconds", DEFAULT_POLL_SECONDS))
+        except SafeError:
+            self.poll_seconds = DEFAULT_POLL_SECONDS
+        self.selection = Selection(self.settings.get("times"), self.settings.get("priority", "latest"))
+        self._build()
+        self.notice_busy = False
+        self.notice_active = set()
+        self.drain_timer=self.after(80, self._drain)
+        self._session()
+        saved_notice = load("notification")
+        try:
+            records = saved_notice.get("queue", [saved_notice] if saved_notice.get("slot") else [])
+            for record in records:
+                item = (record["hook"], record.get("secret", ""), Slot(**record["slot"]))
+                register_secrets(item[0], item[1])
+                self.notice_queue.append(item)
+                self.notice_states[self.notice_key(item[2])] = (min(5, max(0, int(record.get("attempts", 0)))), time.monotonic()+max(0, float(record.get("next_wall",0))-time.time()))
+            if self.notice_queue:
+                self.pending = self.notice_queue.pop(0)
+                self.retry_button.configure(state="normal")
+                self.clear_notice_button.configure(state="normal")
+                self.status.set("有上次未确认送达的成功通知，将自动重发。" if self.features.notifications.get() else "飞书通知已关闭，待发记录保留，启用后可重发")
+                self.notice_timer = self.after(1000, self.send_notices)
+        except (TypeError, KeyError, AttributeError, ValueError, OverflowError):
+            self.status.set("保存的成功通知无法读取，请在官方预约记录中核对。")
+        if self.client:
+            self.after(150, self._initial_refresh, self.client, self.generation)
+
+    def _build(self):
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(".", font=("Microsoft YaHei UI", 10))
+        style.configure("TFrame", background="#f3f6fa")
+        style.configure("TLabel", background="#f3f6fa", foreground="#24344b")
+        style.configure("Title.TLabel", font=("Microsoft YaHei UI", 23, "bold"))
+        style.configure("Heading.TLabel", font=("Microsoft YaHei UI", 12, "bold"))
+        style.configure("TButton", padding=(12, 8))
+        style.configure("TCheckbutton", background="#f3f6fa", padding=5)
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill="both", expand=True)
+        pages = {}
+        self.scroll_pages = {}
+        for title in ("预约大厅", "预约计划", "我的预约", "数据统计", "运行日志", "系统设置"):
+            if title in ("预约计划", "系统设置") or (title=="预约大厅" and float(self.tk.call("tk","scaling"))>=1.7):
+                from desktop_features import ScrollPage
+                outer=ScrollPage(self.tabs)
+                pages[title]=outer.content
+                self.scroll_pages[title]=outer
+            else:
+                outer=ttk.Frame(self.tabs)
+                pages[title]=outer
+            self.tabs.add(outer, text=title)
+        def scroll_active(event):
+            title=self.tabs.tab(self.tabs.select(),"text")
+            page=self.scroll_pages.get(title)
+            if page:
+                page.canvas.yview_scroll(-1 if event.keysym=="Prior" else 1 if event.keysym=="Next" else -int(event.delta/120),"pages" if event.keysym in ("Prior","Next") else "units")
+                return "break"
+        self.bind("<MouseWheel>",scroll_active,add="+")
+        self.bind("<Next>",scroll_active,add="+")
+        self.bind("<Prior>",scroll_active,add="+")
+        def reveal_focus(event):
+            for page in self.scroll_pages.values():
+                if str(event.widget).startswith(str(page.content)+"."):
+                    page.reveal(event)
+        self.bind("<FocusIn>",reveal_focus,add="+")
+        body = ttk.Frame(pages["预约大厅"], padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="翔安校区健身房", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(body, text="读取实时场次 · 勾选目标时段 · 成功后飞书提醒").pack(anchor="w", pady=(5, 18))
+        top = ttk.Frame(body)
+        top.pack(fill="x")
+        self.account = ttk.Label(top, text="未登录")
+        self.account.pack(side="left")
+        self.login_button = ttk.Button(top, text="扫码登录 / 更新登录", command=self.login)
+        self.login_button.pack(side="right")
+        self.log_button = ttk.Button(top, text="查看日志", command=self.show_logs)
+        self.log_button.pack(side="right", padx=8)
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(18, 8))
+        ttk.Label(row, text="预约日期").pack(side="left")
+        self.date = tk.StringVar(value=self.settings.get("single_date", "") if not self.settings.get("both_days", True) else "")
+        self.date_box = ttk.Combobox(row, textvariable=self.date, state="readonly", width=20)
+        self.date_box.pack(side="left", padx=12)
+        self.date_box.bind("<<ComboboxSelected>>", lambda _e: self.render())
+        self.both_days = tk.BooleanVar(value=self.settings.get("both_days", True))
+        self.both_days_check = ttk.Checkbutton(row, text="同时抢今天和明天", variable=self.both_days, command=self.render)
+        self.both_days_check.pack(side="left")
+        self.refresh_button = ttk.Button(row, text="刷新场次", command=self.refresh)
+        self.refresh_button.pack(side="right")
+        interval_row = ttk.Frame(body)
+        interval_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(interval_row, text="查询间隔（秒）").pack(side="left")
+        self.poll_seconds_var = tk.StringVar(value=str(self.poll_seconds))
+        self.poll_seconds_entry = ttk.Entry(interval_row, textvariable=self.poll_seconds_var, width=10)
+        self.poll_seconds_entry.pack(side="left", padx=12)
+        ttk.Label(interval_row, text="时段优先级").pack(side="left", padx=(8, 0))
+        self.priority_var = tk.StringVar(value=PRIORITY_LABELS[self.selection.priority])
+        self.priority_box = ttk.Combobox(interval_row, textvariable=self.priority_var,
+                                        values=list(PRIORITY_LABELS.values()), state="readonly", width=11)
+        self.priority_box.pack(side="left", padx=12)
+        self.hint = ttk.Label(body, text="请先登录，再读取场馆时段", wraplength=740)
+        self.hint.pack(anchor="w", pady=6)
+        container = ttk.Frame(body)
+        container.pack(fill="both", expand=True)
+        self.canvas = tk.Canvas(container, bg="#f3f6fa", highlightthickness=0, height=40)
+        scrollbar = ttk.Scrollbar(container, command=self.canvas.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+        self.slot_frame = ttk.Frame(self.canvas)
+        self.window_item = self.canvas.create_window((0, 0), window=self.slot_frame, anchor="nw")
+        self.slot_frame.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.window_item, width=e.width))
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-int(e.delta / 120), "units"))
+        ttk.Separator(body).pack(fill="x", pady=12)
+        ttk.Label(body, text="飞书成功通知", style="Heading.TLabel").pack(anchor="w")
+        fields = ttk.Frame(body)
+        fields.pack(fill="x", pady=8)
+        fields.columnconfigure(1, weight=1)
+        self.hook = tk.StringVar(value=self.settings.get("hook", ""))
+        self.secret = tk.StringVar(value=self.settings.get("secret", ""))
+        register_secrets(self.hook.get(), self.secret.get())
+        ttk.Label(fields, text="机器人 Webhook").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        self.hook_entry = ttk.Entry(fields, textvariable=self.hook, show="●")
+        self.hook_entry.grid(row=0, column=1, sticky="ew", pady=3)
+        ttk.Label(fields, text="签名密钥（可选）").grid(row=1, column=0, sticky="w", padx=(0, 10))
+        self.secret_entry = ttk.Entry(fields, textvariable=self.secret, show="●")
+        self.secret_entry.grid(row=1, column=1, sticky="ew", pady=3)
+        self.status = tk.StringVar(value="就绪")
+        self.status_label = ttk.Label(body, textvariable=self.status, wraplength=740)
+        self.status_label.pack(anchor="w", pady=10)
+        bottom = ttk.Frame(body)
+        bottom.pack(fill="x")
+        self.start_button = ttk.Button(bottom, text="开始自动预约", command=self.start)
+        self.start_button.pack(side="left")
+        self.stop_button = ttk.Button(bottom, text="停止", command=self.stop, state="disabled")
+        self.stop_button.pack(side="left", padx=8)
+        self.retry_button = ttk.Button(bottom, text="重发成功通知", command=self.retry_notice, state="disabled")
+        self.retry_button.pack(side="right")
+        self.clear_notice_button = ttk.Button(bottom, text="已核对，清除待发", command=self.clear_notice, state="disabled")
+        self.clear_notice_button.pack(side="right", padx=8)
+        self.footer = ttk.Label(body, text=f"每 {self.poll_seconds} 秒查询一次。有名额时自动识别验证码并提交，成功后自动飞书通知。",
+                                wraplength=740)
+        self.footer.pack(anchor="w", pady=(12, 0))
+        self.poll_seconds_var.trace_add("write", self.update_interval_text)
+        from desktop_features import DesktopFeatures
+        self.features = DesktopFeatures(self, self.tabs, pages)
+        body.bind("<Configure>", lambda e: [widget.configure(wraplength=max(200, e.width - 48))
+                                            for widget in (self.hint, self.status_label, self.footer)])
+
+    def report_callback_exception(self, error_type, value, traceback):
+        logger.error("界面回调异常 type=%s", error_type.__name__, exc_info=(error_type, value, traceback))
+        if hasattr(self, "status"):
+            self.status.set("界面操作异常，可点击查看日志")
+
+    def show_logs(self):
+        if self.log_window is not None and self.log_window.winfo_exists():
+            self.log_window.deiconify()
+            self.log_window.lift()
+            return
+        self.log_window = LogWindow(self)
+
+    def _session(self):
+        self.features._reminder_session=None
+        session = load("session")
+        self.loaded_session=(session.get("sid"),session.get("uid"))
+        register_secrets(session.get("sid"), session.get("uid"))
+        if session.get("sid"):
+            try:
+                self.client = Booking(session["sid"], session.get("uid", ""), multi=True)
+                if self.settings.get("court"):
+                    self.client.use_court(self.settings["court"])
+                self.slot_locks = {}
+                self.client.observer=self.features.observer_for(self.client)
+                self.features.capture_reminder_session(session)
+                self.account.configure(text="本地有登录凭据，等待验证")
+                logger.info("学校账号会话已加载")
+            except SafeError as exc:
+                self.client = None
+                self.account.configure(text="请更新学校账号授权")
+                self.status.set(str(exc))
+        else:
+            self.client = None
+            self.account.configure(text="尚未授权学校账号")
+
+    def work(self, fn, done):
+        notice_lane = getattr(self, "_notice_lane", False)
+        if (notice_lane in self.notice_active if notice_lane else self.busy):
+            return False
+        if notice_lane:
+            self.notice_active.add(notice_lane)
+            self.notice_busy = True
+        else:
+            self.busy = True
+
+        def run():
+            try:
+                result = fn()
+                self.events.put((done, result, None, notice_lane))
+            except Exception as exc:
+                logger.exception("后台操作失败 type=%s", type(exc).__name__)
+                self.events.put((done, None, exc, notice_lane))
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def background(self, fn, done):
+        self._notice_lane = "aux-" + str(time.monotonic_ns())
+        try:
+            return self.work(fn, done)
+        finally:
+            self._notice_lane = False
+
+    def _drain(self):
+        self.drain_timer=None
+        if self._closing:return
+        try:
+            while True:
+                event = self.events.get_nowait()
+                # Progress is not worker completion and must never release busy.
+                if event[0] is None:
+                    _, generation, text = event
+                    if self.initializing and self.monitoring and self.generation == generation:
+                        self.status.set(text)
+                    continue
+                callback, result, error = event[:3]
+                if len(event) > 3 and event[3]:
+                    self.notice_active.discard(event[3])
+                    self.notice_busy = bool(self.notice_active)
+                else:
+                    self.busy = False
+                callback(result, error)
+                if not self.busy:
+                    self._finish_draining()
+        except queue.Empty:
+            pass
+        self.drain_timer=self.after(80, self._drain)
+
+    def update_interval_text(self, *_):
+        seconds = self.poll_seconds
+        if not self.monitoring and not self.submitting:
+            try:
+                seconds = parse_poll_seconds(self.poll_seconds_var.get())
+            except SafeError:
+                pass
+        self.footer.configure(text=f"每 {seconds} 秒查询一次。有名额时自动识别验证码并提交，成功后自动飞书通知。")
+
+    def badminton_mode(self):
+        from booking import badminton_mode
+        court = getattr(self.client, "court", None)
+        return badminton_mode(court) if isinstance(court, dict) else ""
+
+    def task_times(self, day):
+        if self.badminton_mode() == "court":
+            return {slot.time for slot in self.slots if slot.date == day}
+        selected = {} if self.features.shared_times.get() else self.features.day_times.get(day, {})
+        return selected.get("times", self.selection.times)
+
+    def daily_limit(self, client=None):
+        client = self.client if client is None else client
+        court = getattr(client, "court", None)
+        if not isinstance(court, dict):
+            return False
+        category = str(court.get("category_id", ""))
+        if category not in ("2", "3", "8", "9"):
+            return False
+        limits = self.settings.get("daily_limits", {})
+        return not isinstance(limits, dict) or limits.get(category, True) is not False
+
+    def selected_priority(self):
+        return next((key for key, label in PRIORITY_LABELS.items() if label == self.priority_var.get()), "latest")
+
+    def persist(self):
+        try:
+            seconds = parse_poll_seconds(self.poll_seconds_var.get())
+        except SafeError:
+            seconds = self.poll_seconds
+        settings = dict(self.settings)
+        if hasattr(self, "features"):
+            settings.update(self.features.settings())
+        settings.update({"hook": self.hook.get().strip(), "secret": self.secret.get().strip(),
+                          "times": sorted(self.selection.times), "poll_seconds": seconds,
+                          "priority": self.selected_priority(), "both_days": self.both_days.get()})
+        save("settings", settings)
+
+    def login(self):
+        if self.busy or self.monitoring or self.login_process:
+            return
+        logger.info("打开学校扫码授权窗口")
+        try:
+            self.login_process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("login.pyw"))])
+        except OSError:
+            self.status.set("无法打开登录窗口，请检查 Python 环境。")
+            return
+        self.controls()
+        self.status.set("请在登录窗口使用企业微信扫码授权")
+        self.login_timer=self.after(500, self.check_login)
+
+    def check_login(self):
+        self.login_timer=None
+        if self._closing or self.login_process is None:return
+        if self.login_process.poll() is None:
+            self.login_timer=self.after(500, self.check_login)
+            return
+        self.login_process = None
+        logger.info("学校扫码授权窗口已结束")
+        self._session()
+        self.controls()
+        if self.client:
+            if not self.features.resume_paused():self.refresh()
+
+    def remember_selection(self):
+        account = getattr(self.client, "account", None)
+        if isinstance(account, str) and account:
+            self.settings["selection_account"] = account
+        if not self.both_days.get():
+            self.settings["single_date"] = self.date.get()
+
+    def _initial_refresh(self, client, generation):
+        # Only the initial query may launch a new task. Login and manual refresh never arm it.
+        def eligible():
+            return (self.runtime and self.runtime.settings.get("auto_book_on_launch", True)
+                    and not self._closing and self.client is client and self.generation == generation
+                    and not self.features.plan.enabled and not self.login_process
+                    and not self.monitoring and not self.submitting and not self.busy)
+
+        def loaded(slots, error):
+            self.refreshed(slots, error)
+            if error or (not slots and self.badminton_mode() != "court") or not eligible():
+                return
+            saved = self.storage_load("task_snapshot") or {}
+            if self.features.auto_resume.get() and saved.get("dates") and not saved.get("stopped"):
+                return  # Existing recovery tick owns this task, including deadline checks.
+            owner = self.settings.get("selection_account") or saved.get("account")
+            if owner and owner != client.account:
+                self.status.set("账号已变更，请确认时段后手动开始预约")
+                return
+            today = calendar_date.today()
+            days = [today.isoformat(), (today + timedelta(days=1)).isoformat()]
+            if not self.both_days.get():
+                previous = saved.get("dates") or []
+                day = self.settings.get("single_date") or (previous[0] if len(previous) == 1 else "")
+                if day not in days or (self.badminton_mode() != "court" and not any(slot.date == day for slot in slots)):
+                    self.status.set("请重新选择单日预约日期后开始预约")
+                    return
+                days = [day]
+                self.date.set(day)
+                self.render()
+            if self.badminton_mode() != "court" and not any(self.task_times(day) for day in days):
+                self.status.set("未选择时段，未自动开始预约")
+                return
+            self.start()
+
+        if self.client is client and self.generation == generation:
+            self.refresh(loaded if eligible() else None)
+
+    def _queue_after_stop(self, action):
+        if not (self.draining and self.busy and not self.submitting and not self._closing):
+            return False
+        self.queued_action = action
+        self._queued_request = (action, self.client, self.generation)
+        label = "刷新场次" if action == "refresh" else "重新开始预约"
+        self.status.set("等待当前请求结束后" + label + "，可点停止取消")
+        return True
+
+    def _finish_draining(self):
+        if not self.draining:
+            return
+        self.draining = False
+        pending, self._queued_request = self._queued_request, None
+        self.queued_action = ""
+        if not pending:
+            self.status.set("已停止蹲守")
+            return
+        action, client, generation = pending
+        if (self._closing or self.client is not client or self.generation != generation
+                or self.submitting or self.monitoring or self.login_process):
+            self.status.set("待执行操作已取消，请重新选择")
+            return
+        if action == "refresh":
+            self.refresh()
+        elif action == "start":
+            self.start()
+
+    def monitor_progress(self, generation, client, cancelled):
+        def check(text):
+            if (cancelled.is_set() or self._closing or generation != self.generation
+                    or self.client is not client or not self.monitoring):
+                raise Cancelled("已停止当前检查")
+        return check
+
+    def refresh(self, done=None):
+        if done is None and self._queue_after_stop("refresh"):
+            return
+        if not self.client or self.busy or self.monitoring or self.login_process:
+            return
+        self.status.set("正在读取场馆接口…")
+        self.work(self.client.query, done or self.refreshed)
+
+    def refreshed(self, slots, error):
+        if error:
+            self.failed(error)
+            return
+        self.slots = slots
+        self.features.record(slots)
+        dates = sorted({s.date for s in slots})
+        if self.badminton_mode() == "court":
+            today = calendar_date.today()
+            dates = sorted(set(dates) | {today.isoformat(), (today+timedelta(days=1)).isoformat()})
+        self.date_box.configure(values=dates)
+        if self.date.get() not in dates:
+            self.date.set(dates[0] if dates else "")
+        self.render()
+        self.status.set("场次已更新" if slots else "接口未返回可展示场次")
+
+    def render(self):
+        for widget in self.slot_frame.winfo_children():
+            widget.destroy()
+        if self.both_days.get() and hasattr(self, "features"):
+            self.render_two_days()
+            return
+        visible = [s for s in self.slots if s.date == self.date.get()]
+        times = sorted({s.time for s in visible})
+        self.hint.configure(text=(("两天共用勾选时段，今天优先，依次尝试所选时段；日期下拉可切换查看" if self.both_days.get() else "勾选需要预约的时段，按优先级依次尝试") if DEFAULT_TIME in times else
+                                 "当前日期未返回 19:30–21:00。默认目标保持不变，请按需勾选实际时段。"))
+        for time in times:
+            var = tk.BooleanVar(value=time in self.selection.times)
+            remaining = sum(s.remaining for s in visible if s.time == time)
+
+            def changed(t=time, v=var):
+                if v.get():
+                    self.selection.times.add(t)
+                else:
+                    self.selection.times.discard(t)
+                self.persist()
+            ttk.Checkbutton(self.slot_frame, text=f"{time}    剩余 {remaining} 个名额", variable=var,
+                            command=changed, state="disabled" if self.monitoring else "normal").pack(anchor="w", fill="x")
+
+    def render_two_days(self):
+        today = calendar_date.today()
+        dates = self.target_dates if self.monitoring and self.target_dates else [today.isoformat(), (today+timedelta(days=1)).isoformat()]
+        dates = dates[:2]
+        times = sorted({s.time for s in self.slots if s.date in dates} | self.selection.times)
+        self.hint.configure(text="两日独立勾选；按日期列选择早晚优先。停止某日不影响另一日。在途订单仍需核对结果。")
+        for column,day in enumerate(dates):
+            area = ttk.Frame(self.slot_frame, padding=4)
+            area.grid(row=0,column=column,sticky="nsew")
+            self.slot_frame.columnconfigure(column,weight=1)
+            weekday="一二三四五六日"[calendar_date.fromisoformat(day).weekday()]
+            state = "已停止" if day in self.features.stopped else "成功/需核对" if day in self.completed_dates else "监控中" if self.monitoring else "等待"
+            ttk.Label(area,text=f"{day} 周{weekday} · {state}").pack(anchor="w")
+            selected=({"times":list(self.selection.times),"priority":self.selection.priority} if self.features.shared_times.get() else self.features.day_times.get(day,{"times":list(self.selection.times),"priority":self.selection.priority}))
+            priority=tk.StringVar(value=PRIORITY_LABELS.get(selected.get("priority"),"较晚优先"))
+            combo=ttk.Combobox(area,textvariable=priority,values=list(PRIORITY_LABELS.values()),state="disabled" if self.monitoring else "readonly",width=12)
+            combo.pack(anchor="w",pady=4)
+            def sort_changed(_e,d=day,v=priority):
+                entry=self.features.day_times.setdefault(d,{"times":list(self.selection.times)})
+                entry["priority"]=next(k for k,value in PRIORITY_LABELS.items() if value==v.get())
+                if self.features.shared_times.get():self.selection.priority=entry['priority']
+                self.persist()
+            combo.bind("<<ComboboxSelected>>",sort_changed)
+            for time_value in times:
+                var=tk.BooleanVar(value=time_value in selected.get("times",self.selection.times))
+                slots=[s for s in self.slots if s.date==day and s.time==time_value]
+                remaining=sum(s.remaining for s in slots)
+                info=f"剩余 {remaining}" if slots else "未返回"
+                if slots and slots[0].max_count is not None:
+                    info=f"{slots[0].selected}/{slots[0].max_count} {slots[0].availability_label}"
+                def changed(d=day,t=time_value,v=var):
+                    entry=self.features.day_times.setdefault(d,{"times":list(self.selection.times),"priority":self.selection.priority})
+                    values=set(entry["times"])
+                    values.add(t) if v.get() else values.discard(t)
+                    entry["times"]=sorted(values); self.persist()
+                    if self.features.shared_times.get():self.selection.times=values;self.persist();self.render()
+                row=ttk.Frame(area);row.pack(fill="x")
+                ttk.Checkbutton(row,text=f"{time_value} · {info}",variable=var,command=changed,state="disabled" if self.monitoring else "normal").pack(side="left")
+                if slots:
+                    ttk.Button(row,text="约",width=2,command=lambda s=slots[0]:self.book_now(s),state="disabled" if self.monitoring or self.submitting else "normal").pack(side="right")
+            ttk.Button(area,text="恢复此日" if day in self.features.stopped else "停止此日",command=lambda d=day:self.resume_day(d) if d in self.features.stopped else self.stop_day(d),state="normal" if self.monitoring else "disabled").pack(anchor="w",pady=4)
+            other=next((d for d in dates if d!=day),None)
+            ttk.Button(area,text="复制勾选到另一天",command=lambda d=day,o=other:self.copy_day(d,o),state="disabled" if self.monitoring else "normal").pack(anchor="w")
+
+    def stop_day(self, day):
+        if day in self.features.stopped:return
+        self.features.stopped.add(day)
+        self.features.day_versions[day]=self.features.day_versions.get(day,0)+1
+        self.features.snapshot()
+        self.render()
+        if not self.initializing and not self.submitting and not self.busy:
+            self.advance(self.generation)
+
+    def resume_day(self,day):
+        if day not in self.features.stopped:return
+        self.features.day_versions[day]=self.features.day_versions.get(day,0)+1
+        self.features.stopped.discard(day)
+        self.attempted_dates.discard(day)
+        self._tried_slots = {key for key in self._tried_slots if key[0]!=day}
+        self.render()
+        if not self.initializing and not self.submitting and not self.busy:self.defer_poll(self.generation)
+
+    def defer_poll(self,generation):
+        if generation!=self.generation or not self.monitoring:return
+        if self.timer:return
+        self.timer=self.after(self.poll_seconds*1000,self.poll)
+
+    def copy_day(self,source,target):
+        if not target:return
+        item=self.features.day_times.get(source,{"times":list(self.selection.times),"priority":self.selection.priority})
+        self.features.day_times[target]={"times":list(item["times"]),"priority":item.get("priority","latest")}
+        self.persist();self.render()
+
+    def book_now(self,slot):
+        if self.busy or self.monitoring or self.submitting:return
+        if not messagebox.askyesno("立即预约",f"确认预约{slot.venue} · {slot.area_name} {slot.date} {slot.time}？",parent=self):return
+        self.date.set(slot.date);self.both_days.set(False)
+        self.selection.times={slot.time}
+        self.features.day_times[slot.date]={"times":[slot.time],"priority":self.selection.priority}
+        self.start()
+        # Keep the explicit one-slot selection throughout the task.
+
+    def controls(self, render_slots=True):
+        active = self.monitoring or self.submitting or bool(self.login_process)
+        for widget in (self.start_button, self.refresh_button, self.login_button, self.hook_entry, self.secret_entry, self.poll_seconds_entry):
+            widget.configure(state="disabled" if active else "normal")
+        self.both_days_check.configure(state="disabled" if active else "normal")
+        self.date_box.configure(state="disabled" if active else "readonly")
+        self.priority_box.configure(state="disabled" if active else "readonly")
+        self.stop_button.configure(state="normal" if self.monitoring else "disabled")
+        self.update_interval_text()
+        if render_slots:self.render()
+        self.features.sync_runtime()
+
+    def prepare_solver(self):
+        with self._solver_lock:
+            if self.solver:return self.solver
+            if self._model_cache is None:self._model_cache=CaptchaSolver()
+            if self._closing:
+                raise Cancelled("程序正在退出")
+            warmup = getattr(self._model_cache, "warmup", None)
+            if warmup:
+                warmup()
+            return self._model_cache
+
+    def start(self, context=None):
+        if context is None and self._queue_after_stop("start"):
+            return
+        if self.busy or self.monitoring or self.submitting or self.login_process:
+            return
+        context=context or {}
+        self.run_deadline=context.get("deadline")
+        self.task_mode=context.get("mode","monitor")
+        self.last_poll_clock=None
+        dates_for_selection=[calendar_date.today().isoformat(),(calendar_date.today()+timedelta(days=1)).isoformat()] if self.both_days.get() else [self.date.get()]
+        has_times=self.badminton_mode() == "court" or bool(self.selection.times) or any(self.features.day_times.get(day,{}).get("times") for day in dates_for_selection)
+        if not self.client or not self.date.get() or not has_times:
+            messagebox.showinfo("尚未就绪", "请登录、刷新场次并选择日期和时段。", parent=self)
+            return
+        try:
+            seconds = parse_poll_seconds(self.poll_seconds_var.get())
+            if self.features.notifications.get():
+                validate_hook(self.hook.get().strip())
+            self.remember_selection()
+            self.persist()
+        except Exception as exc:
+            self.failed(exc)
+            return
+        self.poll_seconds = seconds
+        register_secrets(self.hook.get().strip(), self.secret.get().strip())
+        self.selection.priority = self.selected_priority()
+        logger.info("开始自动预约 date=%s times=%s interval_seconds=%s priority=%s", self.date.get(), sorted(self.selection.times), seconds, self.selection.priority)
+        self.monitoring = True
+        self.generation += 1
+        self.target_date = self.date.get()
+        today = calendar_date.today()
+        self.target_dates = ([today.isoformat(), (today + timedelta(days=1)).isoformat()]
+                             if self.both_days.get() else [self.target_date])
+        self.completed_dates = set()
+        self.slot_locks = {}
+        self._tried_slots = set()
+        self.features.stopped.clear()
+        if self.features.tomorrow_first.get():self.target_dates.reverse()
+        self.run_error = ""
+        self.attempted_dates = set()
+        self._round_outcomes = {}
+        logger.info("监控日期 dates=%s", self.target_dates)
+        self.cancel_event = threading.Event()
+        self.task_started = time.monotonic()
+        for day in self.target_dates:self.features.record_task(day,"waiting")
+        self.features.snapshot()
+        self.controls()
+        self.initializing = True
+        generation = self.generation
+        client = self.client
+        cancelled = self.cancel_event
+
+        def progress(text):
+            self.monitor_progress(generation, client, cancelled)(text)
+            self.events.put((None, generation, text))
+
+        def loaded(solver, error):
+            if generation != self.generation or not self.monitoring:
+                return
+            if error:
+                if isinstance(error,RetryLater):
+                    self.status.set(f"{error}，{self.poll_seconds} 秒后重新检查")
+                    self.timer=self.after(self.poll_seconds*1000,begin_check)
+                else:self.failed(error)
+                return
+            self.initializing = False
+            self.features.last_login_check=time.monotonic()
+            self.solver = solver
+            self.poll()
+
+        def initialize():
+            if type(client) is Booking:
+                client.observer=self.features.observer_for(client)
+                self.features.validate_client(client, progress=progress)
+            if cancelled.is_set():
+                raise Cancelled("已停止启动检查")
+            if self.solver is None and self._model_cache is None:
+                progress("正在加载本地验证码模型…")
+            return self.prepare_solver()
+
+        def begin_check():
+            if generation != self.generation or not self.monitoring or not self.initializing:
+                return
+            self.timer = None
+            self.status.set("正在验证学校登录…" if type(client) is Booking else "正在准备自动预约…")
+            if self.work(initialize, loaded) is False:
+                self.timer=self.after(300,begin_check)
+        begin_check()
+
+    def stop(self, manual=True, pause_plan=True):
+        self._queued_request = None
+        self.queued_action = ""
+        self.draining = bool(self.busy and not self.submitting and
+                             (self.draining or self.monitoring or self.initializing))
+        if hasattr(self,"features") and manual:
+            self.features.paused_run=None
+            if self.monitoring:self.features.event("task_stopped","任务手动停止")
+            if pause_plan and self.features.plan.enabled:
+                self.features.plan.enabled=False
+                self.features.plan_status.set('计划已手动暂停，请重新启用后继续')
+                try:self.persist()
+                except Exception:self.status.set('计划暂停状态无法保存，请检查本地数据目录')
+        logger.info("停止自动预约 in_flight=%s", self.submitting)
+        self.cancel_event.set()
+        self.initializing = False
+        self.monitoring = False
+        self.generation += 1
+        if hasattr(self,"features") and self.target_dates:
+            try:self.features.snapshot(stopped=manual)
+            except Exception:self.status.set("任务停止状态无法保存，请检查数据目录")
+        if self.timer:
+            self.after_cancel(self.timer)
+            self.timer = None
+        self.status.set("正在停止，等待提交结果…" if self.submitting else
+                        "已停止，等待当前请求结束；可刷新或重新开始" if self.draining else "已停止蹲守")
+        self.controls()
+
+    def later(self, error):
+        network_failure=getattr(error,"network_failure",False) or str(error) in ("场次查询网络异常","预约预校验或验证码请求网络异常")
+        if network_failure:self.network_failures += 1
+        if self.network_failures>=3:self.features.event("network_down","连续网络异常")
+        delay = min(300, self.poll_seconds * 2 ** min(5, max(0,self.network_failures-1))) if network_failure else self.poll_seconds
+        logger.warning("暂时失败 type=%s next_query_seconds=%s", type(error).__name__, delay)
+        reason = "场次查询网络异常" if network_failure else "场次查询暂时失败"
+        self.status.set(f"{reason}，{delay} 秒后再次查询")
+        if self.monitoring:
+            if self.timer:self.after_cancel(self.timer)
+            self.timer = self.after(delay * 1000, self.poll)
+
+    def poll(self):
+        self.timer=None
+        if not self.monitoring:
+            return
+        self.features.roll_dates()
+        if self.run_deadline and self.features.current_time() > self.run_deadline:
+            self.features.event("missed_plan","计划允许的等待窗口已结束")
+            self.stop(manual=False); self.status.set("计划允许的等待窗口已结束")
+            return
+        if self.features.continuous.get() and self.target_dates and all(day in self.completed_dates or day in self.features.stopped for day in self.target_dates):
+            self.timer = self.after(60000,self.poll)
+            return
+        generation = self.generation
+        moment=(time.time(),time.monotonic())
+        previous=self.last_poll_clock
+        resume_check=bool(previous and (moment[1]-previous[1]>max(60,self.poll_seconds*3) or abs((moment[0]-previous[0])-(moment[1]-previous[1]))>5)) or self.network_failures>0
+        client=self.client
+        self.status.set("正在查询所选场次…")
+
+        def done(slots, error):
+            if generation != self.generation or not self.monitoring:
+                return
+            if error:
+                if isinstance(error, RetryLater):
+                    self.later(error)
+                else:
+                    self.failed(error)
+                return
+            if self.network_failures>=3:self.features.event("network_recovered","网络已恢复")
+            self.network_failures = 0
+            self.last_poll_clock=(time.time(),time.monotonic())
+            self.slots = slots
+            self.features.record(slots)
+            self.attempted_dates = set()
+            self._tried_slots.clear()
+            self._round_outcomes = {}
+            self.advance(generation)
+            self.render()
+        cancelled = self.cancel_event
+        progress = self.monitor_progress(generation, client, cancelled)
+        def query():
+            progress("")
+            if resume_check and type(client) is Booking:
+                self.features.validate_client(client, progress=progress)
+            progress("")
+            return client.query()
+        if not self.work(query, done):
+            self.timer=self.after(300,self.poll)
+
+    def waiting_reasons(self, dates):
+        """Describe the current successful query without treating missing data as capacity."""
+        from policies import now, slot_start
+        moment = now()
+        reasons = set()
+        for day in dates:
+            if day in self.completed_dates or day in self.features.stopped:
+                continue
+            outcome = self._round_outcomes.get(day)
+            if outcome:
+                reasons.add(outcome)
+                continue
+            if day in self.attempted_dates:
+                reasons.add("等待下一轮核对")
+                continue
+            selected = {} if self.features.shared_times.get() else self.features.day_times.get(day, {})
+            times = self.task_times(day)
+            if getattr(self.client, "multi", False) is True:
+                times = set(times) - self.slot_locks.get(day,{}).keys()
+            relevant = [slot for slot in self.slots if slot.date == day and slot.time in times]
+            if not times:
+                reasons.add("接口未返回匹配场次" if self.badminton_mode() == "court" else "未选择时段")
+                continue
+            if not relevant:
+                reasons.add("接口未返回匹配场次")
+                continue
+            if type(self.client) is Booking:
+                before_cutoff = [slot for slot in relevant if moment < slot_start(slot)-timedelta(minutes=self.features.policy.cutoff_minutes)]
+                if not before_cutoff:
+                    reasons.add("已到开场前截止时间")
+                    continue
+                eligible = [slot for slot in before_cutoff if self.features.policy.allows(slot, moment)]
+                if not eligible:
+                    reasons.add("备选时段尚未启用")
+                    continue
+            else:
+                eligible = relevant
+            for slot in eligible:
+                if slot.occupation == "course":reasons.add("教学占用")
+                elif slot.occupation == "closed":reasons.add("场次未开放")
+                elif slot.occupation == "unknown":reasons.add("场次状态未知")
+                elif slot.remaining <= 0:reasons.add("暂无名额")
+                else:reasons.add("等待下一轮核对")
+        order = ("预约尝试暂时失败", "本轮尝试已取消", "场次状态未知", "接口未返回匹配场次",
+                 "暂无名额", "教学占用", "场次未开放", "备选时段尚未启用",
+                 "已到开场前截止时间", "未选择时段", "等待下一轮核对")
+        labels = [reason for reason in order if reason in reasons]
+        if len(labels) > 1:
+            return "、".join("部分"+label for label in labels)
+        return labels[0] if labels else "等待下一轮核对"
+
+    def advance(self, generation):
+        if generation != self.generation or not self.monitoring or self.busy or self.submitting:
+            return
+        dates = self.target_dates or [self.target_date]
+        # 本地防重记录先过滤，每轮暂时失败的日期留到下一轮再试。
+        for day in dates:
+            if day in self.completed_dates or day in self.attempted_dates or day in self.features.stopped:
+                continue
+            try:
+                state = self.client.day_state(day) if isinstance(self.client, Booking) else None
+                if not state and self.daily_limit():
+                    state = bool(self.client.sport_locks(day))
+            except Exception as exc:
+                self.failed(exc)
+                if self.pending:
+                    self.send_notices()
+                return
+            if state:
+                self.completed_dates.add(day)
+                logger.info("跳过已有成功或结果未知记录 date=%s", day)
+                continue
+            selected = {} if self.features.shared_times.get() else self.features.day_times.get(day, {})
+            times = self.task_times(day)
+            priority = selected.get("priority", self.selection.priority)
+            multi = getattr(self.client,"multi",False) is True
+            if self.badminton_mode() == "court" and not times:
+                continue
+            if multi:
+                try:
+                    self.slot_locks[day] = self.client.locked_times(day)
+                except Exception as exc:
+                    self.failed(exc)
+                    return
+                times = set(times) - self.slot_locks[day].keys()
+                if not times:
+                    self.completed_dates.add(day)
+                    continue
+                times = {tm for tm in times if (day, tm) not in self._tried_slots}
+                if not times:
+                    continue
+            if type(self.client) is Booking:
+                from policies import slot_start, now
+                relevant=[value for value in self.slots if value.date==day and value.time in times]
+                if relevant and all(now()>=slot_start(value)-timedelta(minutes=self.features.policy.cutoff_minutes) for value in relevant):
+                    self._round_outcomes[day] = "已到开场前截止时间"
+                    self.features.stopped.add(day)
+                    self.features.record_task(day,"stopped")
+                    continue
+            target = (self.features.policy.choose(self.slots, day, times, priority) if type(self.client) is Booking else Selection(times, priority).candidate(self.slots, day))
+            if target:
+                if multi:
+                    self._tried_slots.add((day,target.time))
+                else:
+                    self.attempted_dates.add(day)
+                self.automatic(target, generation)
+                return
+        if all(day in self.completed_dates or day in self.features.stopped for day in dates):
+            if self.features.continuous.get():
+                self.status.set("当前目标日已完成，等待跨日或下一计划")
+                self.timer = self.after(60000,self.poll)
+                if self.pending:self.send_notices()
+                return
+            self.stop(manual=False)
+            self.features.snapshot(stopped=True)
+            if all(day in self.completed_dates for day in dates):
+                self.status.set("所选日期均已完成或已有防重记录，请核对官方预约记录")
+            elif any(self._round_outcomes.get(day) == "已到开场前截止时间" for day in dates):
+                remaining = [day for day in dates if day not in self.completed_dates]
+                if all(self._round_outcomes.get(day) == "已到开场前截止时间" for day in remaining):
+                    self.status.set("其余所选场次已到开场前截止时间，已停止尝试")
+                else:
+                    self.status.set("所选日期已完成或停止，部分场次已到截止时间")
+            else:
+                self.status.set("所选日期已完成或已停止，请核对官方预约记录")
+        else:
+            self.status.set(f"{self.waiting_reasons(dates)}，{self.poll_seconds} 秒后再次查询")
+            self.timer = self.after(self.poll_seconds * 1000, self.poll)
+        if self.pending:
+            self.send_notices()
+
+    @staticmethod
+    def notice_key(slot):
+        owner=getattr(slot,"notice_owner","")
+        return "|".join((owner,slot.date,slot.time,slot.column_id)) if owner else slot.date
+
+    @staticmethod
+    def notice_identity(slot):
+        return (getattr(slot,"notice_owner",""),slot.key)
+
+    def save_notices(self, pending=None, queue=None):
+        head = self.pending if pending is None else pending
+        tail = self.notice_queue if queue is None else queue
+        records = [{"hook": item[0], "secret": item[1], "slot": asdict(item[2]), "attempts":self.notice_states.get(self.notice_key(item[2]),(0,0))[0], "next_wall":time.time()+max(0,self.notice_states.get(self.notice_key(item[2]),(0,0))[1]-time.monotonic()) if self.notice_states.get(self.notice_key(item[2]),(0,0))[0]<5 else 0}
+                   for item in ([head] if head else []) + tail]
+        payload = dict(records[0]) if records else {}
+        if records:
+            payload["queue"] = records
+        save("notification", payload)
+
+    def automatic(self, slot, generation):
+        if generation != self.generation or not self.monitoring:
+            return
+        if self.submitting:return
+        if self.busy:
+            self.defer_poll(generation)
+            return
+        logger.info("发现目标名额 date=%s time=%s priority=%s", slot.date, slot.time, self.selection.priority)
+        self.submitting = True
+        token=object()
+        self._submission_token=token
+        self.controls(render_slots=False)
+        self.status.set(f"发现名额 · {slot.date} {slot.time}，正在自动识别验证码并预约")
+        booking_client=self.client
+        from policies import SubmissionGuard
+        cancel = SubmissionGuard(self.cancel_event, slot, self.features.stopped, self.features.policy, day_versions=self.features.day_versions) if type(self.client) is Booking else self.cancel_event
+
+        def done(_result, error):
+            if self._submission_token is not token:return
+            self._submission_token=None
+            self.submitting = False
+            self.controls(render_slots=False)
+            if error:
+                unknown = False
+                if self.daily_limit(booking_client):
+                    try:
+                        unknown = booking_client.slot_state(slot) == "unknown"
+                    except Exception as state_error:
+                        self.failed(state_error)
+                        return
+                if isinstance(error,Cancelled) and generation==self.generation and self.monitoring:
+                    self._round_outcomes[slot.date] = "本轮尝试已取消"
+                    if getattr(booking_client,"multi",False) is not True:self.attempted_dates.add(slot.date)
+                    self.advance(generation)
+                elif generation != self.generation or not self.monitoring:
+                    self.status.set("已停止自动预约")
+                elif unknown:
+                    self.completed_dates.add(slot.date)
+                    self.features.snapshot()
+                    self.status.set(f"{slot.date} 提交结果待核对，该日停止尝试，继续其他日期")
+                    self.advance(generation)
+                elif isinstance(error, RetryLater):
+                    self._round_outcomes[slot.date] = "预约尝试暂时失败"
+                    if getattr(booking_client,"multi",False) is not True:self.attempted_dates.add(slot.date)
+                    self.advance(generation)
+                else:
+                    self.failed(error)
+                if self.pending:
+                    self.send_notices()
+                return
+            # 即使停止期间已发送的订单成功返回，仍必须记录并发送成功通知。
+            if getattr(booking_client,"multi",False) is True:
+                self.slot_locks.setdefault(slot.date,{})[slot.time]="success"
+                if self.client is booking_client:
+                    self.features.orders.add_receipt(slot,booking_client.account)
+                    self.features.orders.refresh()
+            else:
+                self.completed_dates.add(slot.date)
+            if self.daily_limit(booking_client):
+                self.completed_dates.add(slot.date)
+                self.features.snapshot(stopped=not self.monitoring)
+            self.features.record_task(slot.date,"success")
+            owner=booking_client.account if type(booking_client) is Booking else getattr(booking_client,'account','')
+            self.features.notify_success(slot,owner)
+            if not self.features.notifications.get():
+                self.status.set(f"预约成功 · {slot.date} {slot.time}（飞书通知关闭）")
+                self.advance(generation)
+                return
+            notice_slot=replace(slot,notice_owner=booking_client.account,confirmed_id="") if type(booking_client) is Booking else slot
+            item = (self.hook.get().strip(), self.secret.get().strip(), notice_slot)
+            if self.pending:
+                self.notice_queue.append(item)
+            else:
+                self.pending = item
+                self.notice_attempts = 0
+            try:
+                self.save_notices()
+            except Exception:
+                self.status.set("预约成功，待发通知暂未保存，请保持窗口开启。")
+            self.status.set(f"预约成功 · {slot.date} {slot.time}，正在发送飞书通知")
+            if generation == self.generation and self.monitoring:
+                self.advance(generation)
+            else:
+                self.send_notices()
+        accepted=self.work(lambda: booking_client.auto_book(slot, self.solver, cancel), done)
+        if not accepted and self._submission_token is token:
+            self._submission_token=None
+            self.submitting=False
+            self.attempted_dates.discard(slot.date)
+            self._tried_slots.discard((slot.date,slot.time))
+            self.controls(render_slots=False)
+            self.defer_poll(generation)
+
+    def retry_notice(self):
+        """用户主动重发当前待发项，重新开始其有限重试。"""
+        if self.pending:
+            self.notice_states.pop(self.notice_key(self.pending[2]), None)
+        self.send_notices()
+
+    def schedule_notices(self):
+        if self.notice_timer:
+            self.after_cancel(self.notice_timer)
+            self.notice_timer = None
+        if not self.features.notifications.get():return
+        items = ([self.pending] if self.pending else []) + self.notice_queue
+        due = [self.notice_states.get(self.notice_key(item[2]), (0, 0))[1] for item in items
+               if self.notice_states.get(self.notice_key(item[2]), (0, 0))[0] < 5 and self.notice_key(item[2]) not in self.notice_active and self.notice_states.get(self.notice_key(item[2]), (0, 0))[1] != float("inf")]
+        if due:
+            delay = max(1, int((min(due) - time.monotonic()) * 1000 + .999))
+            self.notice_timer = self.after(delay, self.send_notices)
+        elif self.pending:
+            self.retry_button.configure(state="normal")
+            self.clear_notice_button.configure(state="normal")
+
+    def send_notices(self):
+        if self.notice_timer:
+            self.after_cancel(self.notice_timer)
+            self.notice_timer = None
+        if not self.features.notifications.get():return
+        if not self.pending:
+            return
+        if self.busy:
+            self.notice_timer = self.after(1000, self.send_notices)
+            return
+        now = time.monotonic()
+        ready = [item for item in [self.pending]+self.notice_queue
+                 if self.notice_states.get(self.notice_key(item[2]),(0,0))[0] < 5
+                 and self.notice_states.get(self.notice_key(item[2]),(0,0))[1] <= now
+                 and self.notice_key(item[2]) not in self.notice_active]
+        for original in ready:
+            pending = (self.hook.get().strip(),self.secret.get().strip(),original[2])
+            if self.pending is original:
+                self.pending=pending
+            else:
+                self.notice_queue=[pending if item is original else item for item in self.notice_queue]
+            day = self.notice_key(pending[2])
+            attempts = self.notice_states.get(day,(0,0))[0]+1
+            try:
+                validate_hook(pending[0]); self.persist()
+                self.notice_states[day]=(attempts,now+30)
+                self.save_notices()
+            except Exception:
+                self.notice_states[day]=(attempts-1,now+30)
+                self.status.set("通知配置或保存失败；预约继续独立运行。")
+                continue
+            register_secrets(pending[0],pending[1])
+            def done(_result,error,item=pending,attempt=attempts):
+                day=self.notice_key(item[2])
+                if error:
+                    delay=min(30*2**(attempt-1),240)
+                    self.notice_states[day]=(attempt,time.monotonic()+delay if attempt<5 else float("inf"))
+                    self.notice_attempts=attempt
+                    self.status.set(f"预约已成功，飞书未确认接收（第 {attempt}/5 次）；可手动重发。")
+                else:
+                    remaining=[value for value in ([self.pending] if self.pending else [])+self.notice_queue if self.notice_identity(value[2]) != self.notice_identity(item[2])]
+                    self.pending=remaining[0] if remaining else None
+                    self.notice_queue=remaining[1:]
+                    self.status.set((self.run_error+"；" if self.run_error else "")+"预约成功，飞书接口已确认接收通知")
+                try:self.save_notices()
+                except Exception:self.status.set("通知状态未保存，请核对官方记录和飞书。")
+                self.retry_button.configure(state="normal" if self.pending else "disabled")
+                self.clear_notice_button.configure(state="normal" if self.pending else "disabled")
+                self.schedule_notices()
+            self._notice_lane=day
+            try:self.work(lambda item=pending:notify(*item),done)
+            finally:self._notice_lane=False
+        self.schedule_notices()
+
+    def clear_notice(self):
+        if not self.pending or self.busy:
+            return
+        if not messagebox.askyesno("清除待发通知", "请先核对飞书是否收到通知，以及官方预约记录。确定清除本条待发通知？此操作不会取消预约。", parent=self):
+            return
+        try:
+            remaining = self.notice_queue[0] if self.notice_queue else None
+            if remaining:
+                self.save_notices(pending=remaining, queue=self.notice_queue[1:])
+            else:
+                save("notification", {})
+        except Exception:
+            self.status.set("未能清除待发记录，请检查本地数据目录权限。")
+            return
+        if self.notice_timer:
+            self.after_cancel(self.notice_timer)
+            self.notice_timer = None
+        self.pending = self.notice_queue.pop(0) if self.notice_queue else None
+        self.retry_button.configure(state="normal" if self.pending else "disabled")
+        self.clear_notice_button.configure(state="normal" if self.pending else "disabled")
+        self.status.set("待发通知已清除，预约记录保持不变。")
+
+    def failed(self, error):
+        logger.error("操作停止 type=%s reason=%s", type(error).__name__, error if isinstance(error, SafeError) else "未知异常")
+        text = str(error) if isinstance(error,SafeError) else "操作失败"
+        if self.monitoring and any(word in text for word in ("登录","认证","会话")):
+            self.features.paused_run=dict(account=getattr(self.client,"account",None),dates=list(self.target_dates),completed=set(self.completed_dates),stopped=set(self.features.stopped),deadline=self.run_deadline,mode=self.task_mode)
+        self.stop(manual=False)
+        self.features.event("error",text)
+        text = str(error) if isinstance(error, SafeError) else "操作失败，请检查网络或重新登录后重试。"
+        self.run_error = text
+        self.status.set(text)
+
+    def exit_app(self):
+        if self.runtime:self.runtime.settings["close_to_tray"]=False
+        self.close()
+
+    def close(self):
+        if self.submitting:
+            messagebox.showinfo("预约提交中", "请等待预约接口返回结果后再关闭。", parent=self)
+            return
+        if self.runtime and not self.runtime.request_close():
+            return
+        self._closing=True
+        if self.drain_timer:
+            self.after_cancel(self.drain_timer);self.drain_timer=None
+        reminder_session=self.features._reminder_session
+        self.features._reminder_session=None
+        if self.login_timer:
+            self.after_cancel(self.login_timer);self.login_timer=None
+        from process_lifecycle import stop_owned_process
+        if not stop_owned_process(self.login_process):
+            self._closing=False
+            self.drain_timer=self.after(80,self._drain)
+            self.features._reminder_session=reminder_session
+            self.login_timer=self.after(500,self.check_login)
+            self.status.set('登录子进程尚未结束，请稍后重试退出')
+            return
+        self.login_process=None
+        self.stop(pause_plan=False)
+        close_model = getattr(self._model_cache, "close", None)
+        if close_model:
+            close_model()
+        if self.notice_timer:
+            self.after_cancel(self.notice_timer)
+            self.notice_timer = None
+        try:
+            self.persist()
+        except Exception:
+            pass
+        if self.log_window is not None and self.log_window.winfo_exists():
+            self.log_window.close()
+        self.features.close()
+        if self.runtime:
+            self.runtime.close()
+        logger.info("软件窗口关闭")
+        self.destroy()
+
+
+if __name__ == "__main__":
+    configure_logging()
+    from runtime_windows import SingleInstance, WindowsRuntime
+    from runtime_view import RuntimePanel
+    instance = SingleInstance()
+    if instance.acquire():
+        app = App()
+        runtime = WindowsRuntime(app, actions={"orders":lambda:app.tabs.select(2), "logs":app.show_logs, "pause":app.stop, "resume":app.start, "exit":app.exit_app}, instance=instance)
+        app.runtime = runtime
+        app.features.sync_runtime()
+        RuntimePanel(app.features.pages["系统设置"],runtime).pack(fill="x",padx=12,pady=12)
+        app.features.prepare_channels()
+        runtime.on_launch()
+        app.mainloop()
