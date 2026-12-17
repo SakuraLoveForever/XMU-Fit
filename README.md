@@ -1,17 +1,21 @@
 <div align="center">
 
-<img src="docs/images/banner.png" width="100%" alt="XMU FIT 厦大体育预约助手，支持 Windows 桌面和本地网页" />
+<img src="docs/images/banner.png" width="100%" alt="XMU FIT 厦大体育预约助手，支持 Windows、macOS 桌面和本地网页" />
 
 <br><br>
 
-[![Windows](https://img.shields.io/badge/Windows-x64-6354D7?style=flat-square)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-x64-6354D7?style=flat-square)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-Windows-x64.zip)
+[![macOS](https://img.shields.io/badge/macOS-Apple_Silicon-212338?style=flat-square)](backend/macos/README.md)
 [![Desktop](https://img.shields.io/badge/Desktop-Tauri%202-212338?style=flat-square)](desktop/src-tauri)
 [![UI](https://img.shields.io/badge/UI-React%2019-212338?style=flat-square)](desktop)
 [![Python](https://img.shields.io/badge/Python-3.14-212338?style=flat-square)](requirements.txt)
 
 **把今天和明天想去的场次，排进一张时间表。**
 
-[下载 Windows 版](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 测试版](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)
+[![下载 Windows 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E7%89%88-x64-6354D7?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-Windows-x64.zip)
+[![下载 Mac 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-Apple_Silicon-212338?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-macOS-arm64.dmg)
+
+[全部版本与校验文件](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 安装说明](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)
 
 </div>
 
@@ -119,7 +123,9 @@ python -m venv .venv
 
 ## 开发与验证
 
-Windows 和 macOS 共用一个主分支。GitHub Actions 独立测试、打包两个平台，构建产物保存在 [Desktop checks](https://github.com/SakuraLoveForever/XMU-Fit/actions) 的 Artifacts 中。工作流不会覆盖 Releases。
+Windows 和 macOS 共用一个主分支。每次推送到 `main`，GitHub Actions 会测试并打包两个平台，两端均通过后自动发布到 [Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)。首个双平台版本为 `v1.1.0`，后续版本自动递增补丁号。Pull Request 只运行测试和打包。
+
+每个 Release 提供 Windows ZIP、Mac DMG 和各自同名的 `.sha256` 校验文件。顶部下载按钮始终指向最新正式版本。构建产物也保存在 [Desktop checks](https://github.com/SakuraLoveForever/XMU-Fit/actions) 的 Artifacts 中，历史 Release 保留。
 
 | 目录 | 内容 |
 | --- | --- |

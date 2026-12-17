@@ -9,10 +9,24 @@ permissions:
   contents: read
 concurrency:
   group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        run: python3 .github/release.py plan >> "$GITHUB_OUTPUT"
+
   desktop:
+    needs: version
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,6 +73,8 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Stamp desktop version
+        run: python .github/release.py stamp ${{ needs.version.outputs.version }}
       - uses: actions/cache/restore@v5
         id: rust-cache
         with:
@@ -112,3 +128,23 @@ jobs:
             desktop/dist-mac/*.sha256
           if-no-files-found: error
           compression-level: 0
+
+  publish:
+    needs: [version, desktop]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: XMU-Fit-*
+          path: packages
+          merge-multiple: true
+      - name: Verify both packages and publish the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release.py publish ${{ needs.version.outputs.version }}

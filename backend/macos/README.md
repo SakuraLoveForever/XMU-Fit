@@ -2,8 +2,8 @@
 
 适用于 Apple Silicon 和 macOS 15 及以上版本。安装包内置 Python、Tk 和本地验证码模型，不需要另装运行环境。
 
-1. 登录 GitHub，打开 [Desktop checks](https://github.com/SakuraLoveForever/XMU-Fit/actions)，选择目标提交中 macos-15 通过的运行记录。在 Artifacts 下载 XMU-Fit-macOS-arm64 并解压。
-2. 在解压目录执行 `shasum -a 256 -c XMU-Fit-macOS-arm64.sha256`，确认结果为 OK。
+1. 在 [Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest) 下载 [XMU-Fit-macOS-arm64.dmg](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-macOS-arm64.dmg) 和 [XMU-Fit-macOS-arm64.sha256](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-macOS-arm64.sha256)，保存到同一目录。
+2. 在下载目录执行 `shasum -a 256 -c XMU-Fit-macOS-arm64.sha256`，确认结果为 OK。
 3. 打开 DMG，将 XMU Fit 拖入 Applications，弹出磁盘后从应用程序打开。当前采用本地临时签名，未经 Apple Developer ID 签名或公证。系统可能阻止首次打开，请先确认来源和校验值，遵循本机安全策略。
 4. 首次使用请在「账号与系统」检查「启动时自动开始预约」。只做体验时先关闭并保存，再扫码。会话与配置保存在钥匙串，本地记录在 `~/Library/Application Support/Fitness`。Windows 的加密会话无法在 Mac 上直接使用。
 
