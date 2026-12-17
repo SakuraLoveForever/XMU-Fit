@@ -1,17 +1,21 @@
 <div align="center">
 
-<img src="docs/images/banner.png" width="100%" alt="XMU FIT 厦大体育预约助手，支持 Windows 桌面和本地网页" />
+<img src="docs/images/banner.png" width="100%" alt="XMU FIT 厦大体育预约助手，支持 Windows、macOS 桌面和本地网页" />
 
 <br><br>
 
-[![Windows](https://img.shields.io/badge/Windows-x64-6354D7?style=flat-square)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows-x64-6354D7?style=flat-square)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-Windows-x64.zip)
+[![macOS](https://img.shields.io/badge/macOS-Apple_Silicon-212338?style=flat-square)](backend/macos/README.md)
 [![Desktop](https://img.shields.io/badge/Desktop-Tauri%202-212338?style=flat-square)](desktop/src-tauri)
 [![UI](https://img.shields.io/badge/UI-React%2019-212338?style=flat-square)](desktop)
 [![Python](https://img.shields.io/badge/Python-3.14-212338?style=flat-square)](requirements.txt)
 
 **把今天和明天想去的场次，排进一张时间表。**
 
-[下载 Windows 版](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)
+[![下载 Windows 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E7%89%88-x64-6354D7?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-Windows-x64.zip)
+[![下载 Mac 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-Apple_Silicon-212338?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-macOS-arm64.dmg)
+
+[全部版本与校验文件](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 安装说明](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)
 
 </div>
 
@@ -21,6 +25,8 @@ XMU Fit 是面向厦门大学翔安、思明校区的非官方个人项目。你
 > 仅供本人在学校允许的范围内使用。请先确认校方对自动化访问的规定。只选择能到场的时段，不能参加请及时取消。学校的资格、限额、开放时间及取消规则始终适用。软件不保证预约成功。
 
 ## 第一次使用
+
+**Mac 用户**请查看 [Apple Silicon 安装与测试](backend/macos/README.md)。下面的解压和 Python 安装流程仅适用于 Windows。
 
 ### 1　下载并解压
 
@@ -117,13 +123,30 @@ python -m venv .venv
 
 ## 开发与验证
 
-桌面端使用 Tauri 2，React 负责界面，Python 控制器负责调度、查询、串行提交和订单核对。两个入口共用状态。源码包不含编译产物，构建需要 Node.js、Rust MSVC 工具链及 Windows C++ 构建工具。详见 [构建说明](desktop/README.md)、[桥接协议](bridge_contract.md) 和 [设计系统](DESIGN_SYSTEM.md)。
+Windows 和 macOS 共用一个主分支。每次推送到 `main`，GitHub Actions 会测试并打包两个平台，两端均通过后自动发布到 [Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)。首个双平台版本为 `v1.1.0`，后续版本自动递增补丁号。Pull Request 只运行测试和打包。
+
+每个 Release 提供 Windows ZIP、Mac DMG 和各自同名的 `.sha256` 校验文件。顶部下载按钮始终指向最新正式版本。构建产物也保存在 [Desktop checks](https://github.com/SakuraLoveForever/XMU-Fit/actions) 的 Artifacts 中，历史 Release 保留。
+
+| 目录 | 内容 |
+| --- | --- |
+| [backend](backend/) | 共用的预约、订单、计划、通知和登录逻辑 |
+| [backend/windows](backend/windows/) | Windows 托盘、启动项、本地网页入口和 PowerShell 构建脚本 |
+| [backend/macos](backend/macos/) | Mac 菜单栏、启动项、应用入口和 DMG 构建脚本 |
+| [desktop](desktop/) | 共用的 React 界面和 Tauri 外壳 |
+| [tests](tests/) | 离线测试及运行入口 |
+| [docs](docs/) | 界面预览、设计规范和通信协议 |
+
+根目录的两个 Windows 启动脚本和桌面程序查找的 desktop_bridge.py 入口保留原路径。
+
+### Windows 本地构建
+
+桌面端使用 Tauri 2，React 负责界面，Python 控制器负责调度、查询、串行提交和订单核对。两个入口共用状态。源码包不含编译产物，构建需要 Node.js、Rust MSVC 工具链及 Windows C++ 构建工具。详见 [构建说明](desktop/README.md)、[桥接协议](docs/bridge_contract.md) 和 [设计系统](docs/DESIGN_SYSTEM.md)。
 
 ```powershell
 .\setup.ps1
-.\desktop\build-web.ps1
-.\desktop\build.ps1
-.\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -v
+.\backend\windows\build-web.ps1
+.\backend\windows\build.ps1
+.\.venv\Scripts\python.exe -B -X utf8 tests/run.py -v
 .\.venv\Scripts\python.exe -B -X utf8 desktop\verify.py local
 ```
 

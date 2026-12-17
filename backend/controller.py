@@ -1,0 +1,506 @@
+"""Local JSONL adapter. Existing App owns all scheduling and submission state."""
+from __future__ import annotations
+import argparse
+from datetime import date, datetime, timedelta
+import json
+import logging
+import os
+from pathlib import Path
+import queue
+import runpy
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = Path(__file__).resolve().parent
+PLAN_FIELDS = ('mode','once','open_time','weekdays','offset','window','preflight','exceptions')
+SETTING_FIELDS = ('notifications','prewarm','stats_enabled','continuous','tomorrow_first','shared_times','auto_resume','ordered','cutoff','activated')
+
+
+class Bridge:
+    def __init__(self, offline=False):
+        self.offline = offline
+        self.visible = True
+        self.page = '预约大厅'
+        self.revision = 0
+        self.closed = False
+        self.temp = tempfile.TemporaryDirectory(prefix='fitness-desktop-') if offline else None
+        if self.temp:
+            os.environ['FITNESS_OFFLINE_STORAGE'] = '1'
+            os.environ['LOCALAPPDATA'] = self.temp.name
+            import auth
+            auth.ROOT = Path(self.temp.name)/'Fitness'/'private'
+            import requests
+            def forbidden(*args, **kwargs):
+                raise RuntimeError('offline HTTP forbidden')
+            requests.sessions.Session.request = forbidden
+        import diagnostics
+        diagnostics.configure_logging()
+        from runtime_platform import SingleInstance
+        instance = SingleInstance()
+        self.instance_name = instance.name
+        if not instance.acquire():
+            instance.close()
+            self.closed = True
+            return
+        module = runpy.run_path(str(ROOT/'app.pyw'), run_name='fitness_desktop_controller')
+        self.module = module
+        self.app = module['App']()
+        self.app.withdraw()
+        self.install_dialogs()
+        self.f = self.app.features
+        from sports_desk import SportsDesk
+        self.sports = SportsDesk(self.app)
+        self.requests = queue.Queue(maxsize=128)
+        from runtime_platform import WindowsRuntime, WindowsNative, SingleInstance
+        owner = self
+        class DesktopNative(WindowsNative):
+            def startup(self, enabled, command):
+                if owner.offline:
+                    raise ValueError('隔离验收禁止修改开机项')
+                executable = os.environ.get('FITNESS_DESKTOP_EXE', '')
+                if enabled:
+                    if not executable or not Path(executable).is_absolute() or not Path(executable).is_file():
+                        raise ValueError('桌面程序路径不可用，未修改开机项')
+                    command = subprocess.list2cmdline([executable])
+                super().startup(enabled, command)
+            def power(self, enabled):
+                if owner.offline:
+                    if enabled: raise ValueError('隔离验收禁止电源变更')
+                    return
+                super().power(enabled)
+        self.runtime = WindowsRuntime(self.app, native=DesktopNative(), instance=instance,
+            actions={'orders':lambda:self.show('我的预约'), 'logs':lambda:self.show('运行日志'),
+                     'pause':self.app.stop, 'resume':self.app.start, 'exit':self.exit})
+        self.runtime.show = self.show
+        self.app.runtime = self.runtime
+        self.f.sync_runtime()
+        self.f.prepare_channels()
+        if self.runtime.settings['minimized'] and self.runtime.enable_tray():
+            self.visible = False
+        if offline:
+            self.seed_slots()
+
+    def install_dialogs(self):
+        """Give native confirmations a foreground owner while controller stays hidden."""
+        import tkinter as tk
+        from tkinter import messagebox
+        original=messagebox._show
+        def show(*args,**options):
+            host=tk.Toplevel(self.app)
+            host.title('翔安健身房 · 确认操作')
+            host.geometry('1x1+200+200')
+            host.attributes('-alpha',0)
+            host.attributes('-topmost',True)
+            host.update_idletasks()
+            options['parent']=host
+            try:return original(*args,**options)
+            finally:host.destroy()
+        messagebox._show=show
+
+    def seed_slots(self):
+        Slot=self.module['Slot']
+        self.app.slots=[]
+        times=['08:30-10:00','10:00-11:30','12:00-13:30','14:00-15:30','16:00-17:30','18:00-19:30','19:30-21:00']
+        for offset in range(2):
+            day=(date.today()+timedelta(days=offset)).isoformat()
+            for i,t in enumerate(times):
+                occupation=['available','course','closed','unknown','available','available','available'][i]
+                remaining=[12,0,0,0,0,2,8][i]
+                self.app.slots.append(Slot(day,t,remaining,str(i),str(offset),'翔安健身房','1','周一',0,selected=30-remaining,max_count=30,occupation=occupation))
+        self.app.date.set(date.today().isoformat());self.app.render()
+        self.app.status.set('隔离验收 · 合成场次，未连接学校服务')
+
+    def show(self, page=None):
+        self.visible=True
+        if page:self.page=page
+        self.revision+=1
+
+    def exit(self):
+        if self.app.submitting:
+            self.app.status.set('预约提交中，请等待接口返回结果后再退出')
+            self.show()
+            return False
+        self.app.exit_app()
+        try:self.closed=not bool(self.app.winfo_exists())
+        except Exception:self.closed=True
+        return self.closed
+
+    def snapshot(self):
+        if self.closed:return {'closed':True}
+        a,f=self.app,self.f
+        from diagnostics import read_logs, read_exceptions
+        all_log,success=read_logs()
+        plan={k:getattr(f,k).get() for k in PLAN_FIELDS}
+        plan["day_rules"] = {str(i+1): f.plan.weekly_rules[str(i)] for i in range(7)
+                             if isinstance(f.plan.weekly_rules.get(str(i)),dict)}
+        plan["day_rules"].update({k:v for k,v in f.plan.exceptions.items() if isinstance(v,dict)})
+        plan.update(enabled=f.plan.enabled,status=f.plan_status.get(),preview=f.preview.get('1.0','end-1c'))
+        orders=f.orders
+        self.sports.sync()
+        from booking import DEFAULT_COURT
+        court = a.client.court if hasattr(a.client,"court") and isinstance(a.client.court,dict) else DEFAULT_COURT
+        records=[dict(cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details) for r in getattr(orders,'visible',())]
+        settings={k:getattr(f,k).get() for k in SETTING_FIELDS}
+        hub=f.channel_hub
+        settings.update(hook_configured=bool(a.hook.get()),secret_configured=bool(a.secret.get()),
+            policy_status=f.rule_status.cget('text'),
+            channels={**hub.settings,'token_configured':bool(hub.token),'categories':hub.categories,'events':hub.event_filters,'status':hub.status},
+            reminders={**{k:getattr(f.reminders,k) for k in ('enabled','minutes','desktop','feishu','wechat','system')},'status':f.reminders.status},
+            events=dict(f.event_notifier.settings),event_status=f.event_notifier.status,
+            identity={'status':f.identity.status.get(),'remember_account':f.identity.remember.get(),'auto_login':f.identity.auto.get()})
+        return dict(closed=False,offline=self.offline,status=a.status.get(),account=a.account.cget('text'),
+            has_session=a.client is not None,login_pending=bool(a.login_process),
+            busy=a.busy,draining=a.draining,queued_action=a.queued_action,monitoring=a.monitoring,submitting=a.submitting,
+            dates=a.target_dates if a.monitoring else [(date.today()+timedelta(days=i)).isoformat() for i in range(2)],
+            date=a.date.get(),both_days=a.both_days.get(),poll_seconds=a.poll_seconds,priority=a.selection.priority,
+            times=sorted(a.selection.times),day_times=f.day_times,stopped=sorted(f.stopped),completed=sorted(a.completed_dates),
+            court=court,catalog=self.sports.directory,cancelling=self.sports.cancelling,presets=self.sports.presets(),
+            daily_limit=a.daily_limit() if a.client else True,
+            slots=[dict(locked=a.slot_locks.get(s.date,{}).get(s.time,""),paid=s.price!=0,date=s.date,time=s.time,remaining=s.remaining,selected=s.selected,max_count=s.max_count,occupation=s.occupation,label=s.availability_label,area_name=s.area_name) for s in a.slots],
+            plan=plan,orders={'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
+            stats={'text':f.stats_view.text.get('1.0','end-1c'),'days':f.stats_view.days,'retention':f.stats_view.retention.get()},settings=settings,
+            logs={'all':all_log,'success':success,'error':read_exceptions()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
+            ui={'visible':self.visible,'page':self.page,'revision':self.revision})
+
+    def editable(self):
+        a=self.app
+        if a.monitoring or a.busy or a.submitting or a.login_process:
+            raise ValueError('请先停止当前任务并等待在途操作结束')
+
+    @staticmethod
+    def values(request):
+        values=request.get('values',{})
+        if not isinstance(values,dict):raise ValueError('设置格式错误')
+        return values
+
+    def set_vars(self, target, values, allowed):
+        for key,value in values.items():
+            if key not in allowed:raise ValueError('不支持的设置项')
+            current=getattr(target,key).get()
+            if isinstance(current,bool) and not isinstance(value,bool):raise ValueError('开关需要布尔值')
+            if not isinstance(value,(str,int,bool)):raise ValueError('设置格式错误')
+        for key,value in values.items():getattr(target,key).set(value)
+
+    def reveal_secret(self, request, *, browser):
+        """Return one explicit field only. Never put plaintext in the polling state."""
+        field = request.get("field")
+        labels = {"hook":"飞书 Webhook", "secret":"飞书签名密钥", "token":"PushPlus Token"}
+        if not isinstance(field, str) or field not in labels or set(request) != {"action","field"}:
+            return {"error":"不支持查看此字段"}
+        if browser:
+            from tkinter import messagebox
+            if not messagebox.askyesno("查看通知密钥",
+                    f"本机网页请求显示{labels[field]}。\n仅在你刚刚点击对应的小眼睛时允许。",
+                    parent=self.app, default="no"):
+                return {"error":"已取消查看"}
+        value = self.f.channel_hub.token if field == "token" else getattr(self.app,field).get()
+        return {"value":value or ""}
+
+    def dispatch(self, request):
+        if not isinstance(request,dict):raise ValueError('请求必须为对象')
+        action=request.get('action')
+        a,f=self.app,self.f
+        if self.offline and action in ('login','validate_login','book_now','notification_test','notification_retry','identity_official','diagnostics'):
+            raise ValueError('隔离验收禁止此网络或外部操作')
+        if action=='snapshot':pass
+        elif action=='app_activate':self.show()
+        elif action=='app_exit':self.exit()
+        elif action=='refresh':
+            self.seed_slots() if self.offline else a.refresh()
+        elif action=='start':
+            if not a.client:raise ValueError('请先登录学校账号')
+            a.start()
+        elif action=='stop':a.stop()
+        elif action=='login':a.login()
+        elif action=='validate_login':f.identity.validate()
+        elif action=='exit':
+            if not self.exit():raise ValueError(a.status.get())
+        elif action=='window_close':
+            if a.submitting:
+                self.exit();raise ValueError(a.status.get())
+            if self.runtime.settings['close_to_tray']:
+                if self.runtime.enable_tray():self.visible=False
+            else:self.exit()
+        elif action=='selection':
+            self.editable()
+            days={s.date for s in a.slots}|{(date.today()+timedelta(days=i)).isoformat() for i in range(2)}
+            for key in ('date','day'):
+                if key in request and request[key] not in days:raise ValueError('日期不在当前场次列表')
+            if 'both_days' in request and not isinstance(request['both_days'],bool):raise ValueError('开关格式错误')
+            seconds=self.module['parse_poll_seconds'](request.get('poll_seconds',a.poll_seconds))
+            base=f.day_times.get(request.get('day'),{}) if request.get('day') and not f.shared_times.get() else {}
+            priority=request.get('priority',base.get('priority',a.selection.priority))
+            if priority not in ('latest','earliest'):raise ValueError('优先级格式错误')
+            times=request.get('times',base.get('times',sorted(a.selection.times)))
+            if not isinstance(times,list) or any(not isinstance(t,str) or t not in {s.time for s in a.slots}|a.selection.times for t in times):raise ValueError('时段不在当前列表')
+            a.poll_seconds_var.set(str(seconds));a.poll_seconds=seconds
+            if 'date' in request:a.date.set(request['date'])
+            if 'both_days' in request:a.both_days.set(request['both_days'])
+            if request.get('day'):
+                day=request['day'];date.fromisoformat(day)
+                f.day_times[day]={'times':times,'priority':priority}
+                if f.shared_times.get():a.selection.times=set(times);a.selection.priority=priority
+            else:a.selection.times=set(times);a.selection.priority=priority
+            a.priority_var.set(self.module['PRIORITY_LABELS'][a.selection.priority]);a.remember_selection();a.persist();a.render()
+        elif action in ('stop_day','resume_day'):
+            if not a.monitoring or request.get('day') not in a.target_dates:raise ValueError('该日期没有活动任务')
+            getattr(a,action)(request['day'])
+        elif action=='copy_day':
+            self.editable()
+            days={(date.today()+timedelta(days=i)).isoformat() for i in range(2)}|{s.date for s in a.slots}
+            if request['source'] not in days or request['target'] not in days:raise ValueError('复制日期不在当前列表')
+            a.copy_day(request['source'],request['target'])
+        elif action=='book_now':
+            from booking import is_badminton
+            if a.client and is_badminton(a.client.court):
+                raise ValueError("羽毛球请使用所选模式开始自动预约")
+            index=request['index']
+            if isinstance(index,bool) or not isinstance(index,int) or not 0<=index<len(a.slots):raise ValueError('场次已变化，请刷新')
+            if request.get('date')!=a.slots[index].date or request.get('time')!=a.slots[index].time:raise ValueError('场次已变化，请刷新后重新确认')
+            if not a.client:raise ValueError('请先登录学校账号')
+            if request.get("court")!=a.client.court["area_id"] or a.slots[index].price!=0:raise ValueError("场地已变化或不是免费时段")
+            a.book_now(a.slots[index])
+        elif action in ('plan_save','plan_preview'):
+            self.editable()
+            old={key:getattr(f,key).get() for key in PLAN_FIELDS}
+            try:
+                self.set_vars(f,self.values(request),PLAN_FIELDS)
+                if f.mode.get() not in ('once','weekly'):raise ValueError()
+                candidate=f.read_plan()
+            except (ValueError,TypeError):
+                self.set_vars(f,old,PLAN_FIELDS)
+                raise ValueError('请检查时间、星期、例外与窗口格式') from None
+            if any(isinstance(rule,dict) and isinstance(candidate.exceptions.get(day),bool)
+                   for day,rule in f.plan.exceptions.items()):
+                self.set_vars(f,old,PLAN_FIELDS)
+                raise ValueError('该日期已有独立时段规则，请在该日规则中调整休息状态')
+            getattr(f,'enable_plan' if action=='plan_save' else 'preview_plan')()
+        elif action in ('plan_disable','plan_restore'):getattr(f,'disable_plan' if action=='plan_disable' else 'restore')()
+        elif action=='day_rule':
+            self.editable()
+            fields=('rule_day','rule_times','rule_priority','rule_rest')
+            target=self.values(request).get('rule_day')
+            if isinstance(target,str) and (isinstance(f.plan.exceptions.get(target),bool) or
+                    any(item.strip().startswith(target+"=") for item in f.exceptions.get().split(','))):
+                raise ValueError('请先从日期例外移除该日并保存计划，再设置独立时段规则')
+            old={key:getattr(f,key).get() for key in fields}
+            try:
+                self.set_vars(f,self.values(request),fields)
+                if f.rule_priority.get() not in ('latest','earliest'):raise ValueError()
+                if f.rule_day.get() not in [str(x) for x in range(1,8)]:datetime.strptime(f.rule_day.get(),'%Y-%m-%d')
+                for time_range in f.rule_times.get().split(','):
+                    if time_range.strip():
+                        start,end=time_range.strip().split('-');datetime.strptime(start,'%H:%M');datetime.strptime(end,'%H:%M')
+            except (ValueError,TypeError):
+                self.set_vars(f,old,fields)
+                raise ValueError('日期或时段格式错误') from None
+            f.save_day_rule()
+        elif action=='daily_limit':
+            self.editable()
+            if not a.client or a.draining or f.plan.enabled:
+                raise ValueError("请先登录、暂停计划并等待当前任务结束")
+            category = str(a.client.court["category_id"])
+            enabled = request.get("enabled")
+            if category not in ("2","3","8","9") or request.get("category") != category or type(enabled) is not bool:
+                raise ValueError("请核对当前运动和每日预约设置")
+            old = a.settings.get("daily_limits",{})
+            a.settings["daily_limits"]={**old, category:enabled}
+            try:
+                a.persist()
+            except Exception:
+                a.settings["daily_limits"]=old
+                raise
+        elif action in ('preset_save','preset_load'):
+            self.editable()
+            self.sports.preset(action,request.get("index"))
+        elif action.startswith("catalog_") or action=="order_cancel":
+            if self.offline:raise ValueError("隔离验收禁止操作线上场馆")
+            self.editable()
+            if action=="order_cancel":
+                from tkinter import messagebox
+                self.sports.cancel_order(request.get("key"),messagebox.askyesno)
+            else:self.sports.catalog(action,request)
+        elif action=='orders_refresh':
+            if self.sports.cancelling:raise ValueError("取消结果核对中")
+            self.sports.cancel_message=""
+            f.orders.refresh()
+        elif action=='orders_filter':
+            if request['kind'] not in ('有效预约','历史预约','全部记录'):raise ValueError('预约筛选格式错误')
+            f.orders.kind.set(request['kind']);f.orders.filter_changed()
+        elif action=='orders_page':
+            if request['amount'] not in (-1,1):raise ValueError('分页格式错误')
+            f.orders.move(request['amount'])
+        elif action=='stats_refresh':
+            if request.get('days',7) not in (7,30):raise ValueError('统计周期格式错误')
+            f.stats_view.refresh(request.get('days',7))
+        elif action=='stats_retention':f.stats_view.retention.set(str(request['days']));f.stats_view.apply_retention()
+        elif action=='stats_clear':f.stats_view.clear()
+        elif action=='settings_save':
+            self.editable();v=self.values(request)
+            if any(k not in SETTING_FIELDS+('hook','secret','clear_hook','clear_secret') for k in v):raise ValueError('不支持的设置项')
+            # Validate the complete candidate before changing traced Tk variables.
+            candidate={key:v.get(key,getattr(f,key).get()) for key in SETTING_FIELDS}
+            try:
+                ordered=[x.strip() for x in str(candidate['ordered']).split(',') if x.strip()]
+                activated={}
+                for text in str(candidate['activated']).split(','):
+                    if text.strip():
+                        key,value=text.strip().split('=',1);datetime.fromisoformat(value);activated[key]=value
+                for key in ordered+list(activated):
+                    left,right=key.split('-');datetime.strptime(left,'%H:%M');datetime.strptime(right,'%H:%M')
+                if int(candidate['cutoff'])<0:raise ValueError()
+            except (ValueError,TypeError):raise ValueError('策略格式错误，未保存') from None
+            for key in ('hook','secret'):
+                if key in v and not isinstance(v[key],str):raise ValueError('通知配置格式错误')
+            for key in ('clear_hook','clear_secret'):
+                if key in v and not isinstance(v[key],bool):raise ValueError('开关需要布尔值')
+            was_shared=f.shared_times.get()
+            self.set_vars(f,{k:value for k,value in v.items() if k in SETTING_FIELDS},SETTING_FIELDS)
+            for key in ('hook','secret'):
+                if v.get(key):
+                    if not isinstance(v[key],str):raise ValueError('通知配置格式错误')
+                    getattr(a,key).set(v[key])
+                if v.get('clear_'+key):getattr(a,key).set('')
+            from diagnostics import register_secrets
+            register_secrets(a.hook.get(),a.secret.get())
+            if was_shared!=f.shared_times.get():
+                f.share_days()
+                a.priority_var.set(self.module['PRIORITY_LABELS'][a.selection.priority])
+            f.save_policy();f.notification_master_changed();a.persist()
+        elif action=='events_save':
+            v=self.values(request)
+            if any(k not in f.event_notifier.settings or not isinstance(value,bool) for k,value in v.items()):raise ValueError('异常通知设置格式错误')
+            f.event_notifier.configure(**v)
+        elif action=='channels_save':
+            v=self.values(request)
+            if any(k not in ('pushplus','windows','sound','token','categories','events') for k in v):raise ValueError('渠道设置格式错误')
+            f.channel_hub.configure(**{**f.channel_hub.settings,**v,'token':v.get('token') or None});f.prepare_channels()
+        elif action=='channels_clear_token':f.channel_hub.clear_token()
+        elif action=='reminders_save':f.reminders.configure(**self.values(request))
+        elif action=='identity_save':
+            v=self.values(request)
+            if any(k not in ('account','remember_account','auto_login') for k in v):raise ValueError('账号偏好格式错误')
+            if 'account' in v:
+                if not isinstance(v['account'],str):raise ValueError('账号备注格式错误')
+                f.identity.account.set(v['account'])
+            for key,var in (('auto_login',f.identity.auto),('remember_account',f.identity.remember)):
+                if key in v:
+                    if not isinstance(v[key],bool):raise ValueError('开关需要布尔值')
+                    var.set(v[key])
+            f.identity.save_preferences()
+        elif action=='identity_clear':f.identity.clear()
+        elif action=='identity_official':f.identity.open_official()
+        elif action=='diagnostics':f.identity.show_diagnostics()
+        elif action=='runtime_save':
+            v=self.values(request)
+            if any(k not in self.runtime.settings or not isinstance(value,bool) for k,value in v.items()):raise ValueError('后台设置格式错误')
+            self.runtime.configure(**v)
+        elif action in ('notification_test','notification_retry','notification_clear'):
+            channel=request.get('channel')
+            from tkinter import messagebox
+            if channel not in ('feishu','pushplus','windows'):raise ValueError('未知渠道')
+            if action=='notification_test':
+                if messagebox.askyesno('测试通知','发送一条真实渠道测试通知？不计入预约成功。',parent=a):
+                    f.test_notice() if channel=='feishu' else f.channel_hub.test(channel)
+            elif action=='notification_retry':
+                if messagebox.askyesno('重试通知','未知送达可能重复，继续重试？',parent=a):
+                    a.retry_notice() if channel=='feishu' else f.channel_hub.retry(channel,allow_unknown=True)
+            elif channel=='feishu':a.clear_notice()
+            elif messagebox.askyesno('清除待发','停止这些待发通知？防重记录会保留。',parent=a):f.channel_hub.clear(channel)
+        else:raise ValueError('不支持的操作')
+        return self.snapshot()
+
+    def run(self):
+        output=sys.stdout
+        # OCR/upstream libraries may print. Reserve stdout exclusively for JSONL.
+        sys.stdout=sys.stderr
+        def respond(value):
+            if value.get('closed'):self.closed_sent=True
+            output.write(json.dumps(value,ensure_ascii=False)+'\n');output.flush()
+        self.closed_sent=False
+        if self.closed:
+            respond({'closed':True,'error':'软件已运行，已请求恢复原窗口'});return
+        if sys.platform == 'darwin':
+            from macos.web_entry import BrowserEntry
+        else:
+            from windows.web_entry import BrowserEntry
+        browser = BrowserEntry(self.instance_name, self.requests)
+        def browser_tick(first=False):
+            try:
+                if first:
+                    browser.open()
+                    if self.runtime.enable_tray():
+                        self.visible = False
+                else:
+                    browser.poll()
+            except Exception:
+                self.show()
+                self.app.status.set('无法打开本地网页，请检查默认浏览器和网页文件')
+            if not self.closed:
+                self.app.after(300, browser_tick)
+        browser_tick(not self.offline and os.environ.pop('FITNESS_OPEN_BROWSER','') == '1')
+        def read():
+            for line in sys.stdin:
+                self.requests.put(line)
+            self.requests.put(None)
+        threading.Thread(target=read,name='Fitness-IPC-reader',daemon=True).start()
+        def tick():
+            try:line=self.requests.get_nowait()
+            except queue.Empty:
+                self.app.after(20,tick);return
+            if line is None:
+                self.app.stop(manual=False,pause_plan=False)
+                if self.app.submitting:
+                    self.requests.put(None);self.app.after(100,tick);return
+                self.exit()
+                if not self.closed:
+                    self.requests.put(None);self.app.after(100,tick)
+                return
+            reply = None
+            if isinstance(line,tuple):
+                payload,reply=line
+                if not reply.set_running_or_notify_cancel():
+                    self.app.after(20,tick)
+                    return
+            try:
+                if reply is None:
+                    if len(line)>65536:raise ValueError('请求过大')
+                    payload=json.loads(line)
+                if isinstance(payload,dict) and payload.get("action")=="secret_reveal":
+                    value=self.reveal_secret(payload,browser=reply is not None)
+                else:
+                    value=self.dispatch(payload)
+            except (ValueError,KeyError,TypeError,IndexError) as error:
+                value=self.snapshot();value['error']=str(error) if isinstance(error,ValueError) else '请求格式错误'
+            except Exception:
+                value=self.snapshot();value['error']='操作未完成，请检查状态与本地权限'
+            if reply is None:
+                respond(value)
+            else:
+                reply.set_result(value)
+            if not self.closed:self.app.after(20,tick)
+        self.app.after(20,tick)
+        try:
+            self.app.mainloop()
+        finally:
+            browser.close()
+        # Tray exit may destroy the controller between requests.
+        self.closed=True
+        if not self.closed_sent:respond({'closed':True})
+        logging.shutdown()
+        if self.temp:self.temp.cleanup()
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--offline',action='store_true')
+    args=parser.parse_args()
+    sys.stdin.reconfigure(encoding='utf-8')
+    sys.stdout.reconfigure(encoding='utf-8',line_buffering=True)
+    sys.stderr.reconfigure(encoding='utf-8')
+    Bridge(args.offline).run()
+
+
+if __name__=='__main__':main()

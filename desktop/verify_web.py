@@ -7,7 +7,7 @@ root = Path(__file__).resolve().parents[1]
 child = """
 import os, pathlib, sys
 from desktop_bridge import Bridge
-from web_entry import BrowserEntry, activate
+from windows.web_entry import BrowserEntry, activate
 app=Bridge(offline=True)
 path=pathlib.Path(os.environ["FITNESS_TEST_PATH"])
 def open_local(address):

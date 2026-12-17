@@ -1,0 +1,95 @@
+"""Plan one version for both builds and publish only verified release assets."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+TAURI = Path("desktop/src-tauri")
+CONFIG = TAURI / "tauri.conf.json"
+PACKAGES = ("XMU-Fit-Windows-x64.zip", "XMU-Fit-macOS-arm64.dmg")
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, encoding="utf-8").strip()
+
+
+def plan(base, tags, current):
+    def versions(values):
+        return [tuple(map(int, tag[1:].split("."))) for tag in values
+                if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)]
+
+    existing = versions(current)
+    version = tuple(map(int, base.split(".")))
+    latest = max(versions(tags), default=(0, 0, 0))
+    if existing:
+        version = max(existing)
+    elif latest >= version:
+        version = (*latest[:2], latest[2] + 1)
+    return ".".join(map(str, version)), not existing
+
+
+def stamp(version):
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    old = config["version"]
+    for name, prefix in (("Cargo.toml", "[package]"), ("Cargo.lock", 'name = "fitness"')):
+        path = TAURI / name
+        text = path.read_text(encoding="utf-8")
+        start = text.index(prefix)
+        line = f'version = "{old}"'
+        if line not in text[start:].splitlines()[:4]:
+            raise ValueError(f"Unexpected package version in {path}")
+        path.write_text(text[:start] + text[start:].replace(line, f'version = "{version}"', 1),
+                        encoding="utf-8", newline="\n")
+    config["version"] = version
+    CONFIG.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+
+
+def assets(folder):
+    paths = []
+    for name in PACKAGES:
+        package = folder / name
+        checksum = package.with_suffix(".sha256")
+        with package.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if not package.stat().st_size or checksum.read_text().split() != [digest, name]:
+            raise ValueError(f"Invalid checksum for {name}")
+        paths.extend((package, checksum))
+    return paths
+
+
+def publish(version):
+    files = assets(Path("packages"))
+    sha = os.environ["GITHUB_SHA"]
+    repo = os.environ["GITHUB_REPOSITORY"]
+    if output("gh", "api", f"repos/{repo}/git/ref/heads/main", "--jq", ".object.sha") != sha:
+        print("A newer commit is on main. Skipping this release.")
+        return
+    tag = "v" + version
+    notes = f"""## 下载与安装
+
+- **Windows 10 / 11 x64**　下载 ZIP 并完整解压。首次使用安装 Python 3.14 x64，运行 `setup.ps1`，再双击启动脚本。
+- **Apple Silicon · macOS 15+**　下载 DMG，将 XMU Fit 拖入「应用程序」。已内置 Python 和验证码模型。当前使用临时签名，未经 Apple 公证，首次打开可能受系统限制。
+
+两个安装包分别附有 SHA-256 校验文件。自动化测试使用离线数据，未执行真实预约。
+
+[使用说明](https://github.com/{repo}/blob/{tag}/README.md) · [Mac 安装说明](https://github.com/{repo}/blob/{tag}/backend/macos/README.md)"""
+    subprocess.run(["gh", "release", "create", tag, *files, "--repo", repo,
+                    "--target", sha, "--latest", "--title", f"XMU Fit {tag} · Windows 与 macOS",
+                    "--notes", notes], check=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["plan"]:
+        version, release = plan(json.loads(CONFIG.read_text(encoding="utf-8"))["version"],
+                                output("git", "tag", "--list").splitlines(),
+                                output("git", "tag", "--points-at", "HEAD").splitlines())
+        print("version=" + version)
+        print("publish=" + str(release).lower())
+    elif len(sys.argv) == 3 and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", sys.argv[2]):
+        {"stamp": stamp, "publish": publish}[sys.argv[1]](sys.argv[2])
+    else:
+        raise SystemExit("Expected plan, stamp VERSION or publish VERSION")

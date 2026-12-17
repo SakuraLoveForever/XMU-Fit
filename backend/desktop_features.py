@@ -1,0 +1,656 @@
+"""Optional desktop controls. All widget access stays in Tk's thread."""
+from datetime import timedelta
+from pathlib import Path
+import os
+import queue
+import re
+import tkinter as tk
+from tkinter import ttk, messagebox
+from auth import load, save
+from platform_support import data_root
+from policies import SlotPolicy, now
+from scheduling import Plan
+from statistics_store import StatisticsStore
+from booking import RetryLater
+
+
+class NetworkWait(RetryLater):
+    network_failure=True
+
+
+class ScrollPage(ttk.Frame):
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.canvas=tk.Canvas(self,highlightthickness=0,background="#f3f6fa")
+        bar=ttk.Scrollbar(self,command=self.canvas.yview)
+        bar.pack(side="right",fill="y")
+        self.canvas.pack(side="left",fill="both",expand=True)
+        self.canvas.configure(yscrollcommand=bar.set)
+        self.content=ttk.Frame(self.canvas)
+        item=self.canvas.create_window((0,0),window=self.content,anchor="nw")
+        self.content.bind("<Configure>",lambda e:self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>",lambda e:self.canvas.itemconfigure(item,width=e.width))
+        self.content.bind("<FocusIn>",self.reveal,add="+")
+
+    def reveal(self,event):
+        widget=event.widget
+        try:
+            top=widget.winfo_rooty()-self.content.winfo_rooty()
+            height=max(1,self.content.winfo_height())
+            visible_top=self.canvas.canvasy(0)
+            visible_bottom=visible_top+self.canvas.winfo_height()
+            if top<visible_top:self.canvas.yview_moveto(top/height)
+            elif top+widget.winfo_height()>visible_bottom:self.canvas.yview_moveto((top+widget.winfo_height()-self.canvas.winfo_height())/height)
+        except tk.TclError:pass
+
+
+class DesktopFeatures:
+    def __init__(self, app, tabs, pages):
+        self.app, self.tabs, self.pages = app, tabs, pages
+        try:self.policy = SlotPolicy(**app.settings.get("slot_policy", {}))
+        except (TypeError,ValueError):self.policy=SlotPolicy()
+        self.stopped = set()
+        self.day_versions = {}
+        self.preflight_done = set()
+        self.paused_run = None
+        self.last_login_check = 0
+        self.warming = False
+        self.recovery_attempted=False
+        self.event_times = {}
+        self.reconciliations=queue.Queue()
+        self._reminder_session=None
+        self._renewed_reminder_sessions=queue.Queue()
+        self.day_times = app.settings.get("day_times", {})
+        if not isinstance(self.day_times,dict):self.day_times={}
+        try:self.plan = Plan(app.settings.get("plan"))
+        except (TypeError,ValueError):self.plan=Plan()
+        self.completed_plans = set(app.storage_load("task_snapshot").get("completed_plans", []))
+        self.recovery = app.storage_load("task_snapshot")
+        self.timer = None
+        self.store = None
+        self._stats_snapshot=(False,None,'')
+        self.preview = None
+        self._build_plan(pages["预约计划"])
+        self._build_stats(pages["数据统计"])
+        self._build_settings(pages["系统设置"])
+        from notification_channels import NotificationHub
+        from notification_channels_view import NotificationChannelsView
+        from types import SimpleNamespace
+        self.windows_ready=False
+        self.channel_hub=NotificationHub(data_root()/'notification-channels.sqlite3',storage=SimpleNamespace(load=app.storage_load,save=app.storage_save),windows_provider=self.windows_notice)
+        NotificationChannelsView(pages['系统设置'],self.channel_hub,on_changed=self.prepare_channels).pack(fill='x',padx=12,pady=12)
+        from event_notifications import EventNotifier
+        from event_notifications_view import EventNotificationsView
+        self.event_notifier=EventNotifier(data_root()/"event-notifications.sqlite3")
+        self.feishu_master=self.notifications.get()
+        self.event_notifier.set_enabled(self.feishu_master)
+        EventNotificationsView(pages["系统设置"],self.event_notifier).pack(fill="x",padx=12,pady=12)
+        from stats_view import StatsView
+        for child in pages["数据统计"].winfo_children():child.destroy()
+        self.stats_view=StatsView(pages["数据统计"],self.get_store,lambda:getattr(app.client,"account",""),app.background)
+        self.stats_view.pack(fill="both",expand=True)
+        from reminders import ReminderService
+        from reminders_view import ReminderView
+        self.reminders=ReminderService(data_root()/"reminders.sqlite3")
+        self.reminders.extra_sender=self.extra_reminder
+        self.reminders.channel_enabled=self.reminder_channel_enabled
+        self.reminders.booking_factory=self.new_reminder_booking
+        self.reminders.account_provider=self.reminder_account
+        self.channel_hub.set_reminder_guards(self.reminders.delivery_guard,self.reminders.local_delivery_guard)
+        ReminderView(pages["系统设置"],self.reminders).pack(fill="x",padx=12,pady=12)
+        self.last_reminder=0
+        ttk.Button(pages["运行日志"], text="打开运行日志 / 成功记录 / 异常", command=app.show_logs).pack(anchor="w", padx=16, pady=16)
+        try:
+            from orders_view import OrdersView
+            self.orders = OrdersView(pages["我的预约"], lambda: app.client, app.background, reader_factory=self.orders_reader)
+            self.orders.on_reconciled=self.apply_reconciliation
+            self.orders.pack(fill="both", expand=True)
+        except ImportError:
+            ttk.Label(pages["我的预约"], text="订单模块尚未安装").pack()
+        try:
+            from identity_view import IdentityPanel
+            self.identity = IdentityPanel(pages["系统设置"], on_session_changed=self.session_changed)
+            self.identity.pack(fill="x", padx=12, pady=12)
+        except ImportError:
+            self.identity = None
+        self.timer = app.after(1000, self.tick)
+
+    def orders_reader(self, booking):
+        # Capture immutable credentials on the Tk thread. This private HTTP
+        # session never changes the booking client's stadium context or lock.
+        snapshot = self._reminder_session
+        generation = self.app.generation
+        def read(progress, on_records):
+            from orders import fetch_orders, OrdersError
+            from xdty_booking.api import ApiClient, XdtyApi
+            if not snapshot or snapshot.account != booking.account:
+                raise OrdersError('expired','请先验证学校登录后刷新官方记录')
+            client = ApiClient()
+            try:
+                client.set_session_token(snapshot.sid)
+                return fetch_orders(XdtyApi(client,snapshot.uid),progress=progress,on_records=on_records)
+            finally:
+                client.session.close()
+        read.safe_to_unlock = lambda: (self.app.generation == generation and
+            self.app.client is booking and not self.app.monitoring and
+            not self.app.submitting and not self.app.busy and not self.app._closing)
+        return read
+
+    def session_changed(self):
+        if self.app._closing:return
+        session=self.app.storage_load('session')
+        fingerprint=(session.get('sid'),session.get('uid'))
+        if self.app.client and fingerprint==self.app.loaded_session:
+            self.app.account.configure(text='登录有效')
+            self.resume_paused()
+            return
+        if self.app.monitoring and self.paused_run is None:
+            self.paused_run=dict(account=getattr(self.app.client,'account',None),dates=list(self.app.target_dates),completed=set(self.app.completed_dates),stopped=set(self.stopped),deadline=self.app.run_deadline,mode=self.app.task_mode)
+        self._reminder_session=None
+        self.app.stop(manual=False)
+        if self.app.submitting:
+            self.app.account.configure(text='登录已更新，等待原在途订单返回后切换')
+            self.app.after(100,self.session_changed)
+            return
+        self.app._session()
+        if not self.resume_paused():self.app.refresh()
+        if hasattr(self, "orders"):
+            self.orders.refresh()
+
+    def resume_paused(self):
+        saved=self.paused_run;app=self.app
+        if not saved:return False
+        self.paused_run=None
+        if not app.client or saved['account']!=getattr(app.client,'account',None):return False
+        if any(day<now().date().isoformat() for day in saved['dates']):return False
+        if app.run_deadline and now()>app.run_deadline:return False
+        app.date.set(saved['dates'][0]);app.both_days.set(len(saved['dates'])>1);app.start(context={"deadline":saved.get('deadline'),"mode":saved.get('mode','monitor')})
+        if app.monitoring:
+            app.target_dates=saved['dates'];app.completed_dates.update(saved['completed']);self.stopped.update(saved['stopped'])
+            return True
+        return False
+
+    def validate_client(self, client, progress=None):
+        if progress:progress("正在验证学校登录…")
+        from identity import IdentityManager
+        from types import SimpleNamespace
+        manager = IdentityManager(storage=SimpleNamespace(load=self.app.storage_load,save=self.app.storage_save))
+        status = manager.validate(client, force=True)
+        if progress:progress("正在验证学校登录…")
+        if status.state == "expired" and manager.preferences.get("auto_login"):
+            manager.renew(client)
+            if progress:progress("正在验证学校登录…")
+            status = manager.validate(client, force=True)
+        if status.state != "valid":
+            from booking import SafeError, RetryLater
+            if status.state=='network':raise NetworkWait(status.label)
+            raise SafeError(status.label)
+        if progress:progress("正在核对官方预约…")
+        snapshot=self._reminder_session
+        if snapshot and snapshot.account==client.account:
+            from reminder_context import ReminderSession
+            self._renewed_reminder_sessions.put((snapshot,ReminderSession(manager.session['sid'],str(manager.session['uid']),client.account)))
+        try:
+            reconciliation=client.reconcile_monitor(progress)
+            if not reconciliation.snapshot.complete:
+                from booking import RetryLater
+                raise RetryLater("官方记录分页不完整，等待核对后继续")
+        except Exception as error:
+            if getattr(error,'kind',None)=='offline':
+                from booking import RetryLater
+                raise NetworkWait("官方记录暂不可读，已保留任务") from None
+            raise
+        self.reconciliations.put((client.account,reconciliation))
+        return status
+
+    def apply_reconciliation(self,result):
+        from booking import Slot
+        app=self.app
+        account=getattr(app.client,'account','')
+        for order in result.confirmed:
+            if getattr(app.client,"multi",False) is not True:app.completed_dates.add(order.date)
+            self.record_task(order.date,'success')
+            self.notify_success(order,account)
+            if not self.notifications.get():continue
+            value=Slot(order.date,order.time,0,'',order.area_id,order.venue,'',order.week,0,_confirmed=True,notice_owner=account,venue=order.venue)
+            existing=([app.pending] if app.pending else [])+app.notice_queue
+            if any(app.notice_key(item[2])==app.notice_key(value) for item in existing):continue
+            item=(app.hook.get().strip(),app.secret.get().strip(),value)
+            if app.pending:app.notice_queue.append(item)
+            else:app.pending=item
+        if result.confirmed:
+            try:app.save_notices()
+            except Exception:app.status.set('官方已确认成功，但通知记录未保存，请人工核对')
+            app.send_notices()
+        app.render()
+
+    def _build_plan(self, page):
+        box = ttk.Frame(page, padding=16)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text="预约计划（北京时间）", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(box, text="07:00 仅为上游示例，学校当前开放时间未核实。计划仅在程序运行时执行。", wraplength=560).pack(anchor="w", pady=8)
+        self.mode = tk.StringVar(value=self.plan.mode)
+        self.once = tk.StringVar(value=self.plan.once or (now()+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"))
+        self.open_time = tk.StringVar(value=self.plan.open_time)
+        self.weekdays = tk.StringVar(value=",".join(str(x+1) for x in self.plan.weekdays))
+        self.offset = tk.StringVar(value=str(self.plan.entry_offset))
+        self.window = tk.StringVar(value=str(self.plan.window_minutes))
+        self.preflight = tk.StringVar(value=str(self.plan.preflight_minutes))
+        self.exceptions = tk.StringVar(value=",".join(k+"="+("1" if v else "0") for k,v in self.plan.exceptions.items() if isinstance(v,bool)))
+        for label, var, choices in [("类型",self.mode,["once","weekly"]),("一次时间 YYYY-MM-DDTHH:MM",self.once,None),("每周操作时刻 HH:MM",self.open_time,None),("入场星期 1–7（逗号分隔）",self.weekdays,None),("入场日期相对操作日天数",self.offset,None),("允许晚启动/延迟开放窗口（分钟）",self.window,None),("提前检查登录（分钟）",self.preflight,None),("日期例外 YYYY-MM-DD=1或0",self.exceptions,None)]:
+            row = ttk.Frame(box); row.pack(fill="x", pady=3)
+            ttk.Label(row,text=label,width=36).pack(side="left")
+            widget = ttk.Combobox(row,textvariable=var,values=choices,state="readonly",width=24) if choices else ttk.Entry(row,textvariable=var,width=28)
+            widget.pack(side="left",fill="x",expand=True)
+        actions=ttk.Frame(box); actions.pack(fill="x",pady=8)
+        ttk.Button(actions,text="保存并启用计划",command=self.enable_plan).pack(side="left")
+        ttk.Button(actions,text="关闭计划",command=self.disable_plan).pack(side="left",padx=8)
+        ttk.Button(actions,text="预览未来七天",command=self.preview_plan).pack(side="left")
+        ttk.Button(box,text="核对并恢复上次中断任务",command=self.restore).pack(anchor="w",pady=4)
+        rule=ttk.LabelFrame(box,text="按入场星期 / 日期设置独立时段",padding=8);rule.pack(fill="x",pady=4)
+        self.rule_day=tk.StringVar(value="1")
+        self.rule_times=tk.StringVar(value=",".join(sorted(self.app.selection.times)))
+        self.rule_priority=tk.StringVar(value="latest")
+        self.rule_rest=tk.BooleanVar(value=False)
+        for label,var in [("星期1–7或日期YYYY-MM-DD",self.rule_day),("明确允许的时段（逗号分隔）",self.rule_times)]:
+            ttk.Label(rule,text=label).pack(anchor="w");ttk.Entry(rule,textvariable=var).pack(fill="x")
+        ttk.Combobox(rule,textvariable=self.rule_priority,values=("latest","earliest"),state="readonly").pack(anchor="w",pady=3)
+        ttk.Checkbutton(rule,text="该日休息",variable=self.rule_rest).pack(anchor="w")
+        ttk.Button(rule,text="保存该日规则（日期高于星期）",command=self.save_day_rule).pack(anchor="w")
+        self.plan_status=tk.StringVar(value="计划已启用" if self.plan.enabled else "计划关闭")
+        ttk.Label(box,textvariable=self.plan_status,wraplength=560).pack(anchor="w")
+        self.preview=tk.Text(box,height=7,wrap="word",state="disabled")
+        self.preview.pack(fill="both",expand=True,pady=8)
+
+    def read_plan(self):
+        from datetime import datetime
+        weekdays=[int(x.strip())-1 for x in self.weekdays.get().split(",") if x.strip()]
+        if any(x not in range(7) for x in weekdays): raise ValueError()
+        datetime.strptime(self.open_time.get(),"%H:%M")
+        datetime.fromisoformat(self.once.get())
+        offset=int(self.offset.get()); window=int(self.window.get()); preflight=int(self.preflight.get())
+        if offset not in (0,1) or not 0<=window<=120 or not 0<=preflight<=120: raise ValueError()
+        exceptions={}
+        for text in self.exceptions.get().split(","):
+            if text.strip():
+                day,value=text.strip().split("="); datetime.strptime(day,"%Y-%m-%d")
+                if value not in ("0","1"): raise ValueError()
+                exceptions[day]=value=="1"
+        exceptions={**{key:value for key,value in self.plan.exceptions.items() if isinstance(value,dict)},**exceptions}
+        return Plan(dict(enabled=True,mode=self.mode.get(),once=self.once.get(),weekdays=weekdays,open_time=self.open_time.get(),entry_offset=offset,window_minutes=window,preflight_minutes=preflight,exceptions=exceptions,weekly_rules=self.plan.weekly_rules))
+
+    def save_day_rule(self):
+        from datetime import datetime
+        try:
+            day=self.rule_day.get().strip()
+            times=[x.strip() for x in self.rule_times.get().split(",") if x.strip()]
+            for value in times:
+                start,end=value.split("-");datetime.strptime(start,"%H:%M");datetime.strptime(end,"%H:%M")
+            rule=dict(times=times,priority=self.rule_priority.get(),rest=self.rule_rest.get())
+            if day in [str(x) for x in range(1,8)]:self.plan.weekly_rules[str(int(day)-1)]=rule
+            else:
+                datetime.strptime(day,"%Y-%m-%d");self.plan.exceptions[day]=rule
+            self.app.persist();self.plan_status.set("该入场日规则已保存")
+        except ValueError:self.plan_status.set("日期或时段格式错误")
+
+    def restore(self):
+        saved=self.app.storage_load("task_snapshot");app=self.app
+        if saved.get("stopped") or not saved.get("dates"):
+            self.plan_status.set("没有可恢复任务，手动停止的任务不会恢复");return
+        if not app.client or saved.get("account")!=getattr(app.client,"account",None):
+            self.plan_status.set("账号不一致，请重新建立任务");return
+        dates=[day for day in saved["dates"] if day>=now().date().isoformat()]
+        if not dates:self.plan_status.set("原任务日期已过期");return
+        from datetime import datetime
+        deadline=datetime.fromisoformat(saved['deadline']) if saved.get('deadline') else None
+        if deadline and now()>deadline:self.plan_status.set("原计划允许窗口已过期");return
+        self.day_times.update(saved.get("day_times",{}))
+        app.date.set(dates[0]);app.both_days.set(len(dates)>1);app.start(context={"deadline":deadline,"mode":saved.get('mode','monitor')})
+        if app.monitoring:
+            app.target_dates=dates
+            self.stopped.update(saved.get("stopped_dates",[]))
+            app.completed_dates.update(saved.get("completed_dates",[]))
+            self.snapshot()
+
+    def enable_plan(self):
+        try:
+            self.plan=self.read_plan(); self.plan.authorized_at=now().isoformat(); self.app.persist(); self.preview_plan();self.sync_runtime()
+        except (ValueError, TypeError): self.plan_status.set("请检查时间、星期、例外与窗口格式")
+
+    def disable_plan(self):
+        self.plan.enabled=False; self.app.persist(); self.plan_status.set("计划已关闭");self.sync_runtime()
+
+    def preview_plan(self):
+        try:
+            plan=self.read_plan()
+            lines=[f"{when:%Y-%m-%d %H:%M} 开始 → 入场 {entry} · {', '.join(plan.rules_for(entry).get('times',sorted(self.app.selection.times)))} · {plan.rules_for(entry).get('priority',self.app.selection.priority)}" for when,entry in plan.occurrences()]
+            self.preview.configure(state="normal"); self.preview.delete("1.0","end"); self.preview.insert("1.0","\n".join(lines) or "未来七天无计划"); self.preview.configure(state="disabled")
+        except (ValueError,TypeError): self.plan_status.set("计划格式错误")
+
+    def _build_settings(self,page):
+        box=ttk.LabelFrame(page,text="时段策略与通知",padding=12); box.pack(fill="x",padx=12,pady=12)
+        self.notifications=tk.BooleanVar(value=self.app.settings.get("notifications_enabled",True))
+        ttk.Checkbutton(box,text="启用飞书渠道（成功、所选异常与健身提醒）",variable=self.notifications,command=self.notification_master_changed).pack(anchor="w")
+        ttk.Button(box,text="发送飞书测试消息",command=self.test_notice).pack(anchor="w",pady=4)
+        self.prewarm=tk.BooleanVar(value=self.app.settings.get("prewarm",True))
+        ttk.Checkbutton(box,text="提前加载本地验证码模型（可关闭）",variable=self.prewarm,command=self.app.persist).pack(anchor="w")
+        self.stats_enabled=tk.BooleanVar(value=self.app.settings.get("statistics_enabled",False))
+        self.stats_enabled.trace_add('write',self.statistics_changed)
+        self.statistics_changed()
+        ttk.Checkbutton(box,text="记录正常查询的余量变化（独立于运行日志）",variable=self.stats_enabled,command=self.app.persist).pack(anchor="w")
+        self.continuous=tk.BooleanVar(value=self.app.settings.get("continuous",False))
+        ttk.Checkbutton(box,text="持续模式：跨午夜滚动今明两日（默认固定两日）",variable=self.continuous,command=self.app.persist).pack(anchor="w")
+        self.tomorrow_first=tk.BooleanVar(value=self.app.settings.get("tomorrow_first",False))
+        ttk.Checkbutton(box,text="明日优先（默认今日优先）",variable=self.tomorrow_first,command=self.app.persist).pack(anchor="w")
+        self.shared_times=tk.BooleanVar(value=self.app.settings.get("shared_times",False))
+        ttk.Checkbutton(box,text="两日共用时段与早晚排序（关闭后各日独立）",variable=self.shared_times,command=self.share_days).pack(anchor="w")
+        self.auto_resume=tk.BooleanVar(value=self.app.settings.get("auto_resume",False))
+        ttk.Checkbutton(box,text="重启后复核并恢复未手动停止的任务",variable=self.auto_resume,command=self.app.persist).pack(anchor="w")
+        self.ordered=tk.StringVar(value=",".join(self.policy.ordered))
+        self.cutoff=tk.StringVar(value=str(self.policy.cutoff_minutes))
+        self.activated=tk.StringVar(value=",".join(k+"="+v for k,v in self.policy.activated.items()))
+        for label,var in [("顺序（逗号分隔，留空沿用早晚优先）",self.ordered),("开场前截止（分钟，0仍排除已开场）",self.cutoff),("备选启用 时段=操作日YYYY-MM-DDTHH:MM",self.activated)]:
+            ttk.Label(box,text=label).pack(anchor="w",pady=(8,0)); ttk.Entry(box,textvariable=var).pack(fill="x")
+        ttk.Button(box,text="保存时段策略",command=self.save_policy).pack(anchor="w",pady=8)
+        self.order_list=tk.Listbox(box,height=4,exportselection=False)
+        self.order_list.pack(fill="x")
+        for value in self.policy.ordered or sorted(self.app.selection.times):self.order_list.insert("end",value)
+        order_actions=ttk.Frame(box);order_actions.pack(fill="x")
+        ttk.Button(order_actions,text="上移（Alt+↑）",command=lambda:self.move_order(-1)).pack(side="left")
+        ttk.Button(order_actions,text="下移（Alt+↓）",command=lambda:self.move_order(1)).pack(side="left",padx=4)
+        self.order_list.bind("<Alt-Up>",lambda e:self.move_order(-1))
+        self.order_list.bind("<Alt-Down>",lambda e:self.move_order(1))
+        self.rule_status=ttk.Label(box,text="备选启用时间是北京时间的预约操作日；所有日期独立计算开场截止。",wraplength=560); self.rule_status.pack(anchor="w")
+
+    def save_policy(self):
+        try:
+            from datetime import datetime
+            ordered=[x.strip() for x in self.ordered.get().split(",") if x.strip()]
+            activated={}
+            for text in self.activated.get().split(","):
+                if text.strip():
+                    key,value=text.strip().split("=",1); datetime.fromisoformat(value); activated[key]=value
+            for key in ordered+list(activated):
+                left,right=key.split("-"); datetime.strptime(left,"%H:%M"); datetime.strptime(right,"%H:%M")
+            cutoff=int(self.cutoff.get())
+            if cutoff<0: raise ValueError()
+            self.policy=SlotPolicy(ordered,activated,cutoff); self.app.persist(); self.rule_status.configure(text="时段策略已保存；不在已勾选集合内的时段不会参与预约。")
+            self.order_list.delete(0,"end")
+            for value in ordered:self.order_list.insert("end",value)
+        except (ValueError,TypeError): self.rule_status.configure(text="策略格式错误，未保存")
+
+    def move_order(self,direction):
+        selected=self.order_list.curselection()
+        if not selected:return "break"
+        index=selected[0];target=index+direction
+        if not 0<=target<self.order_list.size():return "break"
+        value=self.order_list.get(index);self.order_list.delete(index);self.order_list.insert(target,value);self.order_list.selection_set(target)
+        self.ordered.set(",".join(self.order_list.get(0,"end")))
+        self.save_policy();self.order_list.selection_set(target)
+        return "break"
+
+    def _build_stats(self,page):
+        box=ttk.Frame(page,padding=16); box.pack(fill="both",expand=True)
+        ttk.Label(box,text="记录仅来自用户启用统计后的正常查询。未采样不能解读为无空位。",wraplength=560).pack(anchor="w")
+        row=ttk.Frame(box); row.pack(fill="x",pady=8)
+        ttk.Button(row,text="近7天",command=lambda:self.refresh_stats(7)).pack(side="left")
+        ttk.Button(row,text="近30天",command=lambda:self.refresh_stats(30)).pack(side="left",padx=8)
+        ttk.Button(row,text="清空统计",command=self.clear_stats).pack(side="left")
+        self.stats_text=tk.Text(box,wrap="word",state="disabled"); self.stats_text.pack(fill="both",expand=True)
+
+    def get_store(self):
+        if self.store is None:
+            self.store=StatisticsStore(data_root()/"availability.sqlite3")
+        return self.store
+
+    def record(self,slots):
+        if self.stats_enabled.get(): self.get_store().record(slots,account=getattr(self.app.client,"account",""))
+
+    def refresh_stats(self,days):
+        try:
+            rows=self.get_store().summary(days)
+            text="\n".join(f"{day} {slot} · {count}次变化采样 · 观察到最多余量 {remaining}" for day,slot,count,remaining,at in rows) or "无样本"
+            text+="\n\n变化次数包含首次采样，不能直接作为退票次数。真实预约成功率暂无足够带分母的样本。"
+        except Exception: text="统计暂不可读；预约继续独立运行。"
+        self.stats_text.configure(state="normal"); self.stats_text.delete("1.0","end"); self.stats_text.insert("1.0",text); self.stats_text.configure(state="disabled")
+
+    def clear_stats(self):
+        if messagebox.askyesno("清空统计","删除全部余量统计？预约和防重记录保持不变。",parent=self.app):
+            try: self.get_store().clear(); self.refresh_stats(7)
+            except Exception: self.app.status.set("统计清空失败")
+
+    def settings(self):
+        return dict(slot_policy=dict(ordered=self.policy.ordered,activated=self.policy.activated,cutoff_minutes=self.policy.cutoff_minutes),plan=self.plan.serialize(),notifications_enabled=self.notifications.get(),statistics_enabled=self.stats_enabled.get(),day_times=self.day_times,continuous=self.continuous.get(),tomorrow_first=self.tomorrow_first.get(),prewarm=self.prewarm.get(),shared_times=self.shared_times.get(),auto_resume=self.auto_resume.get())
+
+    def share_days(self):
+        if self.app.monitoring:
+            self.shared_times.set(not self.shared_times.get());self.app.status.set("请先停止任务再切换共用设置");return
+        if self.shared_times.get():
+            selected=self.day_times.get(self.app.date.get())
+            if selected:
+                self.app.selection.times=set(selected['times'])
+                self.app.selection.priority=selected.get('priority','latest')
+        self.app.persist();self.app.render()
+
+    def test_notice(self):
+        if not self.feishu_master:
+            self.app.status.set('请先启用飞书渠道再测试')
+            return
+        from reminders import send_feishu
+        hook=self.app.hook.get().strip();secret=self.app.secret.get().strip()
+        self.app.background(lambda:send_feishu(hook,secret,"厦大体育预约助手：测试消息（不代表预约成功）"),lambda result,error:self.app.status.set("测试接口已确认接收，请核对飞书" if not error else "测试消息未确认接收，请检查配置"))
+
+    def event(self,kind,text,day=None):
+        if kind=="error":
+            kind="login_expired" if any(word in text for word in ("登录","认证","会话")) else "result_unknown" if any(word in text for word in ("未知","核对")) else "booking_failed"
+        account=getattr(self.app.client,'account','')
+        day=day or self.app.date.get() or now().date().isoformat()
+        if self.feishu_master:self.event_notifier.emit(kind,account,day=day,hook=self.app.hook.get().strip(),secret=self.app.secret.get().strip())
+        self.channel_hub.emit(kind,account,day,title='厦大体育预约助手',text=text)
+
+    def notify_success(self,slot,account=None):
+        owner=account if account is not None else getattr(self.app.client,'account','')
+        if not isinstance(owner,str):return
+        place=getattr(slot,"venue","") or "翔安校区健身房"
+        self.channel_hub.emit('booking_success',owner,slot.date,event_id=slot.time+"|"+place,title='厦大体育预约成功',text=f'{slot.date} {slot.time}\n{place}\n学校接口已确认预约，请以官方记录为准。')
+
+    def windows_notice(self,title,text,sound):
+        runtime=self.app.runtime
+        if runtime is None or not self.windows_ready:return 'retry'
+        if not getattr(getattr(runtime,'tray',None),'available',False):
+            self.windows_ready=False
+            return 'retry'
+        return 'accepted' if runtime.notify(title,text,sound) else 'retry'
+
+    def prepare_channels(self):
+        if self.channel_hub.settings['windows'] and self.app.runtime:
+            self.windows_ready=bool(self.app.runtime.enable_tray())
+
+    def notification_master_changed(self):
+        self.feishu_master=self.notifications.get()
+        self.event_notifier.set_enabled(self.feishu_master)
+        self.app.persist()
+        if self.feishu_master:self.app.send_notices()
+        elif self.app.notice_timer:
+            self.app.after_cancel(self.app.notice_timer);self.app.notice_timer=None
+
+    def reminder_channel_enabled(self,channel):
+        if channel=='feishu':return self.feishu_master
+        mapping={'wechat':'pushplus','system':'windows'}
+        if channel not in mapping:return True
+        hub=self.channel_hub;name=mapping[channel]
+        return hub.settings[name] and hub.categories['fitness_reminder'][name]
+
+    def extra_reminder(self,channel,text,event_id,account,metadata=None):
+        if not isinstance(metadata,dict) or metadata.get('account')!=account:return False
+        return self.channel_hub.emit('fitness_reminder',account,metadata.get('date'),title='厦大体育健身提醒',text=text,channels=(channel,),event_id=event_id,reminder_metadata=metadata)>0
+
+    def capture_reminder_session(self,session):
+        from reminder_context import ReminderSession
+        account=getattr(self.app.client,'account','')
+        self._reminder_session=ReminderSession(str(session['sid']),str(session['uid']),account) if session.get('sid') and session.get('uid') and isinstance(account,str) and account else None
+
+    def new_reminder_booking(self):
+        from reminder_context import ReadonlyOrders
+        snapshot=self._reminder_session
+        return ReadonlyOrders(snapshot) if snapshot else None
+
+    def reminder_account(self):
+        snapshot=self._reminder_session
+        return snapshot.account if snapshot else ''
+
+    def observe(self,event):
+        enabled,store,account=self._stats_snapshot
+        if enabled and store is not None:
+            store.telemetry(event['event_id'],event.get('account',account),captcha_ok=event.get('captcha_ok'),response_ms=event.get('elapsed_ms'))
+
+    def observer_for(self,client):
+        account=client.account
+        return lambda event:self.observe(dict(event,account=account))
+
+    def statistics_changed(self,*_):
+        enabled=self.stats_enabled.get()
+        store=self.get_store() if enabled else self.store
+        self._stats_snapshot=(enabled,store,getattr(self.app.client,'account',''))
+
+    def pending_plan(self):
+        if not self.plan.enabled:return None
+        skipped=set(self.completed_plans)
+        for _ in range(16):
+            candidate=self.plan.next(completed=skipped)
+            if not candidate:return None
+            when,entry=candidate;rules=self.plan.rules_for(entry)
+            if rules.get('rest') or ('times' in rules and not rules['times'] and self.app.badminton_mode() != 'court'):skipped.add(when.isoformat());continue
+            return candidate
+        return None
+
+    def sync_runtime(self):
+        if not self.app.runtime:return
+        pending=self.pending_plan()
+        active=self.app.monitoring or self.app.submitting
+        summary='；'.join(f"{day} {'已完成' if day in self.app.completed_dates else '已停止' if day in self.stopped else '监控中'}" for day in self.app.target_dates) if active else ''
+        if not active and pending:summary=f'等待计划 {pending[0]:%m-%d %H:%M} → {pending[1]}'
+        self.app.runtime.set_active(bool(active or pending),summary or '暂无授权任务')
+
+    def expire_plans(self):
+        if not self.plan.enabled:return
+        expired=self.plan.expired(completed=self.completed_plans)
+        for when,entry in expired:
+            self.completed_plans.add(when.isoformat())
+            self.persist_plan_completion()
+            self.event('missed_plan',f'错过 {when:%m-%d %H:%M} 的预约计划，已跳过',day=entry)
+
+    def persist_plan_completion(self):
+        saved=dict(self.app.storage_load('task_snapshot') or {})
+        saved['completed_plans']=sorted(self.completed_plans)
+        try:self.app.storage_save('task_snapshot',saved)
+        except Exception:self.plan_status.set('计划跳过状态无法保存，请检查本地数据目录')
+
+    @staticmethod
+    def current_time():
+        return now()
+
+    def record_task(self,day,state):
+        if self.stats_enabled.get():
+            import time
+            self.get_store().task(getattr(self.app.client,"account",""),day,state,mode=self.app.task_mode,wait_seconds=time.monotonic()-self.app.task_started if state=="success" else None)
+
+    def roll_dates(self):
+        if not self.continuous.get() or not self.app.both_days.get():return
+        today=now().date()
+        new=[today.isoformat(),(today+timedelta(days=1)).isoformat()]
+        for day in new:
+            if day not in self.app.target_dates:self.record_task(day,"waiting")
+        self.app.target_dates=new
+        self.snapshot()
+
+    def snapshot(self,stopped=False):
+        self.app.storage_save("task_snapshot",dict(stopped=stopped,account=getattr(self.app.client,"account",""),dates=self.app.target_dates,day_times=self.day_times,stopped_dates=sorted(self.stopped),completed_dates=sorted(self.app.completed_dates),completed_plans=sorted(self.completed_plans),deadline=self.app.run_deadline.isoformat() if self.app.run_deadline else None,mode=self.app.task_mode))
+
+    def tick(self):
+        app=self.app
+        import time
+        while not self._renewed_reminder_sessions.empty():
+            previous,renewed=self._renewed_reminder_sessions.get_nowait()
+            if not app._closing and self._reminder_session is previous:self._reminder_session=renewed
+        self.expire_plans()
+        self.sync_runtime()
+        self.channel_hub.tick()
+        if self.channel_hub.settings['windows'] and app.runtime and not self.windows_ready:
+            self.prepare_channels()
+        if self.auto_resume.get() and not self.recovery_attempted and app.client and not app.busy and not app.monitoring:
+            self.recovery_attempted=True;self.restore()
+        while not self.reconciliations.empty():
+            account,result=self.reconciliations.get_nowait()
+            if account==getattr(app.client,'account',None):self.apply_reconciliation(result)
+        if app.client and self.prewarm.get() and app.solver is None and not self.warming:
+            self.warming=True
+            def warmed(solver,error):
+                self.warming=False
+                if not error:app.solver=solver
+                else:app.status.set("提前加载模型失败，开始任务时将重新检查")
+            app.background(app.prepare_solver,warmed)
+        from booking import Booking
+        if type(app.client) is Booking and app.monitoring and not app.initializing and not app.busy and time.monotonic()-self.last_login_check>=300:
+            self.last_login_check=time.monotonic()
+            generation=app.generation
+            def validated(status,error):
+                if generation!=app.generation or not app.monitoring:return
+                from booking import RetryLater
+                if isinstance(error,RetryLater):app.later(error)
+                elif error:app.failed(error)
+                else:app.account.configure(text="登录有效 · 最近验证 "+now().strftime("%H:%M:%S"))
+            client=app.client
+            progress=app.monitor_progress(generation,client,app.cancel_event)
+            app.work(lambda:self.validate_client(client,progress=progress),validated)
+        if app.client and time.monotonic()-self.last_reminder>=60:
+            self.last_reminder=time.monotonic()
+            self.reminders.check_async(app.client,hook=app.hook.get().strip(),secret=app.secret.get().strip())
+        for text in self.reminders.desktop_events(getattr(app.client,"account","")):
+            app.status.set(text)
+        if self.plan.enabled and not app.monitoring and not app.busy and not app.submitting and app.client:
+            upcoming=self.plan.next(completed=self.completed_plans)
+            if upcoming and upcoming[0].isoformat() not in self.preflight_done and now() >= upcoming[0]-timedelta(minutes=self.plan.preflight_minutes):
+                key=upcoming[0].isoformat()
+                self.preflight_done.add(key)
+                def checked(result,error):
+                    self.plan_status.set("登录预检通过" if not error else "登录预检未通过，请及时重新认证")
+                if not app.work(lambda:self.validate_client(app.client),checked):
+                    self.preflight_done.discard(key)
+                self.timer=app.after(1000,self.tick)
+                return
+            due=self.plan.due(completed=self.completed_plans)
+            if due:
+                key,entry=due
+                # The public start path performs local checks; real Booking start also reconciles official orders.
+                app.date.set(entry); app.both_days.set(False)
+                rules=self.plan.rules_for(entry)
+                if rules.get("rest") or ("times" in rules and not rules["times"] and app.badminton_mode() != "court"):
+                    self.completed_plans.add(key)
+                    self.persist_plan_completion()
+                    self.plan_status.set('该入场日休息，已跳过本轮计划' if rules.get('rest') else '该入场日无允许时段，已跳过本轮计划')
+                    if not rules.get('rest'):self.event('missed_plan','计划无允许时段')
+                    self.timer=app.after(1000,self.tick)
+                    self.sync_runtime()
+                    return
+                if "times" in rules:
+                    self.day_times[entry]={"times":list(rules["times"]),"priority":rules.get("priority","latest")}
+                    app.selection.times=set(rules["times"])
+                app.start(context={"deadline":__import__('datetime').datetime.fromisoformat(key)+timedelta(minutes=self.plan.window_minutes),"mode":"scheduled"})
+                if app.monitoring:
+                    self.completed_plans.add(key); self.persist_plan_completion()
+            upcoming=self.plan.next(completed=self.completed_plans)
+            self.plan_status.set(f"下一次 {upcoming[0]:%m-%d %H:%M} → {upcoming[1]}" if upcoming else "本轮计划已结束/错过窗口")
+        self.sync_runtime()
+        self.timer=app.after(1000,self.tick)
+
+    def close(self):
+        if hasattr(self,"orders"):self.orders.close()
+        self._reminder_session=None
+        self._stats_snapshot=(False,None,'')
+        if self.timer:
+            self.app.after_cancel(self.timer); self.timer=None
+        if self.store: self.store.close()
+        self.reminders.close()
+        self.event_notifier.close()
+        self.channel_hub.close()

@@ -486,13 +486,17 @@ function App() {
     main.current?.scrollTo(0, 0);
   }
   async function send(action, extra) {
-    if (disconnected.current) return;
+    // The isolated verifier publishes synthetic snapshots and uses call() directly.
+    // Component effects must not replace those snapshots with backend responses.
+    if (disconnected.current || testing.current || s?.verify) return;
     if (browserMode && action === "exit" &&
         !window.confirm("退出会结束桌面版和网页版共用的后台任务。若要继续预约，请只关闭标签页。确定退出？")) return;
     if (action === "snapshot" && busy.current) return;
     busy.current++;
     try {
       const r = await call(action, extra);
+      // A request started before verification may finish after the harness takes over.
+      if (testing.current) return r;
       if (browserMode && r.closed) {
         disconnected.current = true;
         fail("程序已退出，可以关闭此标签页。");
@@ -533,6 +537,24 @@ function App() {
       });
     }
   }, [s]);
+  useEffect(() => {
+    if (s?.runtime?.platform !== "darwin") return;
+    const revealFocus = ({target}) => {
+      if (!(target instanceof Element) || !target.matches("input,select,textarea,button,summary")) return;
+      const panel = target.closest("main");
+      if (!panel) return;
+      const rect = target.getBoundingClientRect(), bounds = panel.getBoundingClientRect();
+      if (rect.top < Math.max(0, bounds.top) || rect.bottom > Math.min(innerHeight, bounds.bottom))
+        target.scrollIntoView({block: "center", inline: "nearest", behavior: "auto"});
+    };
+    // Native listeners also receive WebKit date-control focus events.
+    document.addEventListener("focus", revealFocus, true);
+    document.addEventListener("focusin", revealFocus, true);
+    return () => {
+      document.removeEventListener("focus", revealFocus, true);
+      document.removeEventListener("focusin", revealFocus, true);
+    };
+  }, [s?.runtime?.platform]);
   if (!s || fatal)
     return (
       <div className="loading">

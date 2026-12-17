@@ -6,7 +6,7 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 if not exist "desktop\Fitness.exe" (
-  powershell.exe -NoProfile -File "%~dp0desktop\build.ps1"
+  powershell.exe -NoProfile -File "%~dp0backend\windows\build.ps1"
   if errorlevel 1 (
     pause
     exit /b 1
