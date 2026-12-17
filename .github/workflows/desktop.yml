@@ -37,7 +37,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
-            desktop/macos/requirements.txt
+            backend/macos/requirements.txt
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -47,7 +47,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
-          python -m pip install --only-binary=:all: -r desktop/macos/requirements.txt
+          python -m pip install --only-binary=:all: -r backend/macos/requirements.txt
           python -c 'import tkinter, AppKit, keyring, ddddocr; print(tkinter.TkVersion)'
       - name: Install Windows dependencies
         if: runner.os == 'Windows'
@@ -83,14 +83,24 @@ jobs:
           npm.cmd --prefix desktop run build -- --mode browser --outDir web
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item desktop/src-tauri/target/release/fitness.exe desktop/Fitness.exe
-          .venv/Scripts/python.exe -m unittest discover
+          .venv/Scripts/python.exe tests/run.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .venv/Scripts/python.exe desktop/verify.py ci
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: .venv/Scripts/python.exe desktop/package_ci.py
+      - uses: actions/upload-artifact@v6
+        if: runner.os == 'Windows'
+        with:
+          name: XMU-Fit-Windows-x64
+          path: desktop/dist-win/
+          if-no-files-found: error
+          compression-level: 0
       - name: macOS offline tests and package
         if: runner.os == 'macOS'
         env:
           FITNESS_KEYCHAIN_TEST: '1'
-        run: bash desktop/macos/build.sh
+        run: bash backend/macos/build.sh
       - uses: actions/upload-artifact@v6
         if: runner.os == 'macOS'
         with:

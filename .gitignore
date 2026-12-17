@@ -30,3 +30,5 @@ test_ocr_process.py
 test_replay.py
 test_replay_desktop.py
 desktop/web/
+
+/controller.spec

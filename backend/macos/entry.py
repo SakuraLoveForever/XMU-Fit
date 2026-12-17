@@ -25,7 +25,7 @@ def main():
         from event_notifications import _process_main
         _process_main()
     else:
-        from desktop_bridge import main as bridge_main
+        from controller import main as bridge_main
         bridge_main()
 
 

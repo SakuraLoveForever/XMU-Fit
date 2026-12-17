@@ -11,7 +11,7 @@
 
 **把今天和明天想去的场次，排进一张时间表。**
 
-[下载 Windows 版](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)
+[下载 Windows 版](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 测试版](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)
 
 </div>
 
@@ -21,6 +21,8 @@ XMU Fit 是面向厦门大学翔安、思明校区的非官方个人项目。你
 > 仅供本人在学校允许的范围内使用。请先确认校方对自动化访问的规定。只选择能到场的时段，不能参加请及时取消。学校的资格、限额、开放时间及取消规则始终适用。软件不保证预约成功。
 
 ## 第一次使用
+
+**Mac 用户**请查看 [Apple Silicon 安装与测试](backend/macos/README.md)。下面的解压和 Python 安装流程仅适用于 Windows。
 
 ### 1　下载并解压
 
@@ -117,13 +119,28 @@ python -m venv .venv
 
 ## 开发与验证
 
-桌面端使用 Tauri 2，React 负责界面，Python 控制器负责调度、查询、串行提交和订单核对。两个入口共用状态。源码包不含编译产物，构建需要 Node.js、Rust MSVC 工具链及 Windows C++ 构建工具。详见 [构建说明](desktop/README.md)、[桥接协议](bridge_contract.md) 和 [设计系统](DESIGN_SYSTEM.md)。
+Windows 和 macOS 共用一个主分支。GitHub Actions 独立测试、打包两个平台，构建产物保存在 [Desktop checks](https://github.com/SakuraLoveForever/XMU-Fit/actions) 的 Artifacts 中。工作流不会覆盖 Releases。
+
+| 目录 | 内容 |
+| --- | --- |
+| [backend](backend/) | 共用的预约、订单、计划、通知和登录逻辑 |
+| [backend/windows](backend/windows/) | Windows 托盘、启动项、本地网页入口和 PowerShell 构建脚本 |
+| [backend/macos](backend/macos/) | Mac 菜单栏、启动项、应用入口和 DMG 构建脚本 |
+| [desktop](desktop/) | 共用的 React 界面和 Tauri 外壳 |
+| [tests](tests/) | 离线测试及运行入口 |
+| [docs](docs/) | 界面预览、设计规范和通信协议 |
+
+根目录的两个 Windows 启动脚本和桌面程序查找的 desktop_bridge.py 入口保留原路径。
+
+### Windows 本地构建
+
+桌面端使用 Tauri 2，React 负责界面，Python 控制器负责调度、查询、串行提交和订单核对。两个入口共用状态。源码包不含编译产物，构建需要 Node.js、Rust MSVC 工具链及 Windows C++ 构建工具。详见 [构建说明](desktop/README.md)、[桥接协议](docs/bridge_contract.md) 和 [设计系统](docs/DESIGN_SYSTEM.md)。
 
 ```powershell
 .\setup.ps1
-.\desktop\build-web.ps1
-.\desktop\build.ps1
-.\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -v
+.\backend\windows\build-web.ps1
+.\backend\windows\build.ps1
+.\.venv\Scripts\python.exe -B -X utf8 tests/run.py -v
 .\.venv\Scripts\python.exe -B -X utf8 desktop\verify.py local
 ```
 

@@ -9,7 +9,7 @@ import win32api
 import win32con
 import win32gui
 
-from runtime_windows import NativeTray
+from windows.runtime import NativeTray
 
 
 class TrayIconTests(unittest.TestCase):

@@ -9,7 +9,7 @@ import time
 import win32api
 import win32event
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "desktop" / "web"
 
 
@@ -62,7 +62,7 @@ class BrowserEntry:
 
 
 def launch():
-    from runtime_windows import SingleInstance
+    from windows.runtime import SingleInstance
     name = SingleInstance().name
     gate = win32event.CreateMutex(None, False, name + ".browser-launch")
     try:

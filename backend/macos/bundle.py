@@ -24,14 +24,14 @@ Image.open('desktop/src-tauri/icon.png').save(resources / 'Fitness.icns')
 imports = []
 for name in ('app', 'login'):
     module = f'fitness_{name}'
-    (work / f'{module}.py').write_bytes(Path(f'{name}.pyw').read_bytes())
-    imports.extend(['--hidden-import', module, '--add-data', f'{name}.pyw:.'])
+    (work / f'{module}.py').write_bytes(Path(f'backend/{name}.pyw').read_bytes())
+    imports.extend(['--hidden-import', module, '--add-data', f'backend/{name}.pyw:.'])
 subprocess.run([
     sys.executable, '-m', 'PyInstaller', '--onedir', '--name', 'controller',
     '--target-arch', 'arm64', '--distpath', str(work / 'dist'),
     '--workpath', str(work / 'build'), '--specpath', str(Path.cwd()),
-    '--paths', str(work), '--paths', str(Path.cwd()),
+    '--paths', str(work), '--paths', str(Path.cwd() / 'backend'),
     '--collect-all', 'ddddocr', '--hidden-import', 'keyring.backends.macOS',
-    '--add-data', 'desktop/web:desktop/web', *imports, 'mac_entry.py',
+    '--add-data', 'desktop/web:desktop/web', *imports, 'backend/macos/entry.py',
 ], check=True)
 subprocess.run(['ditto', work / 'dist/controller', resources / 'backend'], check=True)

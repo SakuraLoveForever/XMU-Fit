@@ -264,7 +264,7 @@ class LogWindowTests(unittest.TestCase):
         self.assertAlmostEqual(window.text.yview()[0], old, places=2)
         window.select_all()
         self.assertTrue(window.text.tag_ranges('sel'))
-        with patch('log_window.os.startfile') as opened:
+        with patch('log_window.open_folder') as opened:
             window.open_directory()
         opened.assert_called_once()
         timer = window.timer

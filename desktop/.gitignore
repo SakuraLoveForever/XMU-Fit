@@ -3,3 +3,6 @@
 /src-tauri/target/
 /src-tauri/gen/
 /Fitness.exe
+
+/dist-win/
+/dist-mac/

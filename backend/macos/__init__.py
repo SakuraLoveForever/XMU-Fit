@@ -1,0 +1,1 @@
+"""Apple Silicon desktop integration."""

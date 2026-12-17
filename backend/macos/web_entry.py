@@ -4,7 +4,7 @@ from pathlib import Path
 import queue
 import webbrowser
 
-ASSETS=Path(__file__).resolve().parent/'desktop'/'web'
+ASSETS=Path(__file__).resolve().parents[1]/'desktop'/'web'
 
 class BrowserEntry:
     def __init__(self,name,inbox,opener=webbrowser.open):

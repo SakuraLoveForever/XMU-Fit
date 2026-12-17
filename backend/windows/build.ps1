@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $old = $env:RUSTUP_TOOLCHAIN
-Push-Location $PSScriptRoot
+Push-Location (Join-Path $PSScriptRoot '..\..\desktop')
 try {
     if (!(Test-Path node_modules)) {
         npm.cmd ci

@@ -18,7 +18,7 @@ b.f.orders.render()
 b.run()
 """
         cls.proc=subprocess.Popen([sys.executable,'-X','utf8','-c',bootstrap],
-            cwd=Path(__file__).parent,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+            cwd=Path(__file__).resolve().parents[1],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
             text=True,encoding='utf-8',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
 
     @classmethod

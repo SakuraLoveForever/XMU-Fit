@@ -9,7 +9,7 @@ import gc
 import os
 from unittest.mock import Mock, patch
 
-loader = importlib.machinery.SourceFileLoader("fitness_gui", str(Path(__file__).with_name("app.pyw")))
+loader = importlib.machinery.SourceFileLoader("fitness_gui", str(Path(__file__).resolve().parents[1]/"backend"/"app.pyw"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 gui = importlib.util.module_from_spec(spec)
 loader.exec_module(gui)

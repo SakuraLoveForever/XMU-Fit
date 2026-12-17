@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import win32con
 import win32gui
-import runtime_windows as runtime
+from windows import runtime
 
 
 class TrayMenuTests(unittest.TestCase):

@@ -2,7 +2,7 @@ import threading
 import unittest
 from unittest.mock import Mock,patch
 import win32gui
-from runtime_windows import NativeTray,WindowsRuntime
+from windows.runtime import NativeTray,WindowsRuntime
 from test_runtime_windows import FakeRoot,FakeTray
 from test_identity import Memory
 

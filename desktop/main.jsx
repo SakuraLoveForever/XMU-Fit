@@ -547,7 +547,14 @@ function App() {
       </div>
     );
   return (
-    <div className="shell" data-reduce={reduce || !!s.verifyReduce}>
+    <div className="shell" data-reduce={reduce || !!s.verifyReduce}
+      onFocusCapture={s.runtime?.platform === "darwin" ? ({ target }) => {
+        // WebKit can leave focused controls clipped inside the scrolling panel.
+        const rect = target.getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > innerHeight)
+          target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      } : undefined}
+    >
       <aside>
         <div className="brand">
           <img

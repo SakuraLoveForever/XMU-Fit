@@ -3,7 +3,7 @@ import unittest
 import uuid
 from unittest.mock import Mock
 from test_identity import Memory
-from runtime_windows import SingleInstance, WindowsRuntime, WindowsNative
+from windows.runtime import SingleInstance, WindowsRuntime, WindowsNative
 
 class FakeRoot:
     def __init__(self):self.timers={};self.hidden=False;self.focused=False
