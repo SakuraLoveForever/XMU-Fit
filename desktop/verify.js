@@ -71,7 +71,12 @@ function measure(name) {
         "button:enabled,select:enabled,textarea:enabled,input:enabled,summary",
       )
     ) {
-      el.focus();
+      // Reveal the complete native date control before WebKit moves focus into it.
+      // Keep the same focus/viewport assertions after the actual focus operation.
+      if (document.querySelector(".shell")?.dataset.verifyPlatform === "darwin") {
+        el.scrollIntoView({block: "center", inline: "nearest", behavior: "auto"});
+        el.focus({preventScroll: true});
+      } else el.focus();
       const b = el.getBoundingClientRect();
       if (
         document.activeElement !== el ||
@@ -314,6 +319,7 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
         let row;
         try {
         render(state, page);
+        document.querySelector(".shell").dataset.verifyPlatform = state.runtime?.platform || "";
         await delay(75);
         const currentPage = document.querySelector('aside nav [aria-current="page"]')?.textContent;
         if (currentPage !== nav.find(([key]) => key === page)?.[1])

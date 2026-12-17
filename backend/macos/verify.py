@@ -33,12 +33,18 @@ report = Path(tempfile.gettempdir()) / f'fitness-{proc.pid}.json'
 assert code == 0 and report.exists(), (code, report)
 data = json.loads(report.read_text())
 report.unlink()
-assert not data.get('failed'), data
-cases = data['cases']
-print('Offline UI cases:', len(cases), flush=True)
+cases = data.get('cases', [])
+sizes = {(c['width'], c['height']) for c in cases}
+print('Offline UI cases:', len(cases), 'CSS viewports:', sorted(sizes), flush=True)
+for case in cases:
+    if case['failures']:
+        print(case['name'], case['width'], case['failures'], flush=True)
+assert not data.get('failed'), data.get('failed')
 assert data['ipc'] and len(cases) == 45
-assert {(c['width'], c['height']) for c in cases} == {(660,620),(860,760),(1080,800)}
+assert sizes == {(660,620),(860,760),(1080,800)}, sizes
 for case in cases:
     assert not case['failures'] and case['minContrast'] >= 4.5, case
 assert sum(bool(c.get('sports')) for c in cases) == 9
 assert sum(bool(c.get('cancel')) for c in cases) == 3
+assert [c['planPickers'] for c in cases if c['name']=='plan'] == [True]*3
+assert [c['pickers'] for c in cases if c['name']=='policy'] == [True]*3

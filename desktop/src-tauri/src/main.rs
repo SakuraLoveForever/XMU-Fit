@@ -15,10 +15,11 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
     if window.label()!="main" {return Err("窗口无效".into())}
     if payload["action"]=="verify_size" && link.verify {
         let size=if payload["standard"]==true {(1080.,800.)} else if payload["compact"]==true {(660.,620.)}else{(860.,760.)};
+        #[cfg(windows)]
         let zoom=if env::args().nth(2).as_deref()==Some("150"){1.5}else{1.0};
         #[cfg(target_os="macos")]
-        eprintln!("Checking WebKit layout at {:?}",size);
-        #[cfg(windows)]
+        let zoom = 0.75;
+        eprintln!("Checking layout at {:?} CSS pixels, zoom {}",size,zoom);
         window.set_zoom(zoom).map_err(|_|"无法缩放")?;
         window.set_size(tauri::LogicalSize::new(size.0*zoom,size.1*zoom)).map_err(|_|"无法调整尺寸")?;
         return Ok(json!(true))
@@ -104,6 +105,10 @@ fn main(){
             // WebKit view on the isolated runner, using only synthetic data.
             #[cfg(target_os="macos")]
             if verify {
+                // Fit all three CSS viewports on the hosted 720p display.
+                // Remove the title bar only for this test window.
+                window.set_min_size(Some(tauri::LogicalSize::new(320., 240.)))?;
+                window.set_decorations(false)?;
                 window.show()?;
                 window.set_focus()?;
             }
