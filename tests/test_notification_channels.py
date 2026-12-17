@@ -36,6 +36,38 @@ class ChannelTests(unittest.TestCase):
   self.assertEqual(self.emit(),2);self.drain();self.assertEqual(self.emit(),0)
   self.sender.assert_called_once();self.assertEqual(seen,[threading.main_thread()])
   self.assertTrue(all(r[3]=='accepted' for r in self.hub.history()))
+ def test_delivery_result_survives_another_hub_transaction(self):
+  from contextlib import contextmanager
+  entered=threading.Event();release=threading.Event();saving=threading.Event()
+  workers=[]
+  def send(*args):
+   workers.append(threading.current_thread());entered.set()
+   if not release.wait(2):raise AssertionError('provider was not released')
+   return 'accepted'
+  self.hub.sender=Mock(side_effect=send)
+  self.hub.configure(pushplus=True,windows=False,token='offline-token-marker')
+  original_db=self.hub._write_db
+  @contextmanager
+  def observed_db():
+   if threading.current_thread() in workers:saving.set()
+   with original_db() as db:yield db
+  with patch.object(self.hub,'_write_db',observed_db):
+   try:
+    self.assertEqual(self.emit(),1)
+    self.assertTrue(entered.wait(1),'provider did not start')
+    # Hold a genuine SQLite write transaction beyond the connection timeout.
+    # Delivery has already happened and must wait to persist its result.
+    with self.hub._write_db() as db:
+     db.execute('BEGIN IMMEDIATE')
+     db.execute("UPDATE channel_outbox SET title='held transaction'")
+     release.set()
+     self.assertTrue(saving.wait(1),'delivery did not attempt to persist')
+     time.sleep(.3)
+    workers[0].join(2)
+    self.assertFalse(workers[0].is_alive())
+    self.assertEqual(self.hub.history('pushplus')[0][3:5],('accepted',1))
+    self.hub.sender.assert_called_once()
+   finally:release.set()
  def test_unknown_protected_and_manual_retry(self):
   self.enable();self.sender.return_value='unknown';self.emit();self.drain()
   self.now+=10000;self.hub.tick();self.drain();self.assertEqual(self.sender.call_count,1)

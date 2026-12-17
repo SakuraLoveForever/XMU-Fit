@@ -62,11 +62,12 @@ class NotificationHub:
         self.token=config.get('token','') if isinstance(config.get('token',''),str) else '';register_secrets(self.token)
         if not self.token:self.settings['pushplus']=False
         self.status={c:('已启用，正在读取通知队列' if self.settings[c] else '渠道关闭') for c in CHANNELS};self._last_status=dict(self.status);self._closed=threading.Event();self._lock=threading.RLock();self._enqueue_lock=threading.Lock()
+        self._db_lock=threading.Lock()
         self._intake=queue.Queue(maxsize=100);self._seen=set();self._outbox_busy=False
         self._workers={};self._processes={};self._windows_requests=queue.Queue(maxsize=8);self._cancelled=set();self._available=False
         try:
             self.path.parent.mkdir(parents=True,exist_ok=True)
-            with self._db() as db:
+            with self._write_db() as db:
                 db.execute('CREATE TABLE IF NOT EXISTS channel_reminder_meta(identity TEXT PRIMARY KEY,metadata TEXT NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS channel_retry_audit(identity TEXT,at REAL,previous_attempts INTEGER)')
                 db.execute('CREATE TABLE IF NOT EXISTS channel_outbox(identity TEXT PRIMARY KEY,channel TEXT,account TEXT,day TEXT,kind TEXT,title TEXT,body TEXT,state TEXT,attempts INTEGER,due REAL,created REAL)')
@@ -81,6 +82,13 @@ class NotificationHub:
         try:
             with db:yield db
         finally:db.close()
+    @contextmanager
+    def _write_db(self):
+        # Intake, reservation and delivery completion share one database. Keep
+        # writes from exhausting SQLite's external-lock timeout. Reads and
+        # provider calls stay outside this transaction lock.
+        with self._db_lock:
+            with self._db() as db:yield db
     def configure(self,*,pushplus=False,windows=False,sound=False,token=None,categories=None,events=None):
         with self._lock:
             selected=self.token if token is None else str(token).strip()
@@ -107,7 +115,7 @@ class NotificationHub:
             if task is not None:
                 self._outbox_busy=True
                 try:
-                    with self._db() as db:
+                    with self._write_db() as db:
                         for row in task:
                             generation=self._stage_generation.pop(row[0],self._generations[row[1]])
                             if generation!=self._generations[row[1]]:row=tuple((*row[:7],'cleared',*row[8:]))
@@ -218,7 +226,7 @@ class NotificationHub:
     def _schedule(self):
         if self._closed.is_set() or not self._available:return
         try:
-            with self._lock,self._db() as db:
+            with self._lock,self._write_db() as db:
                 if self._closed.is_set():return
                 for channel in CHANNELS:
                     if not self.settings[channel]:continue
@@ -286,7 +294,7 @@ class NotificationHub:
             try:
                 due=self.clock() if result=='pending' else self.clock()+60 if result=='guard_wait' else self.clock()+min(1800,60*2**(attempt-1))
                 spent=attempt-1 if result in ('pending','guard_wait','suppressed') else attempt
-                with self._db() as db:db.execute('UPDATE channel_outbox SET state=?,due=?,attempts=? WHERE identity=?',(result,due,spent,identity))
+                with self._write_db() as db:db.execute('UPDATE channel_outbox SET state=?,due=?,attempts=? WHERE identity=?',(result,due,spent,identity))
                 self.status[channel]=STATES.get(result,STATES['unknown'])+('；自动次数已用尽' if result=='retry' and attempt>=5 else '')
                 self._last_status[channel]=self.status[channel]
                 if result in ('restricted','rejected','token_invalid','verification_required') and channel=='pushplus':
@@ -299,7 +307,7 @@ class NotificationHub:
         if channel not in CHANNELS or not self.settings[channel] or self._closed.is_set():return 0
         states=('retry','rejected','token_invalid','verification_required','unknown') if allow_unknown else ('retry','rejected','token_invalid','verification_required')
         try:
-            with self._lock,self._db() as db:
+            with self._lock,self._write_db() as db:
                 rows=db.execute('SELECT identity,attempts FROM channel_outbox WHERE channel=? AND state IN ('+','.join('?'*len(states))+')',(channel,*states)).fetchall()
                 for identity,attempts in rows:
                     db.execute('INSERT INTO channel_retry_audit VALUES (?,?,?)',(identity,self.clock(),attempts))
@@ -310,7 +318,7 @@ class NotificationHub:
     def clear(self,channel):
         # Cancellation keeps identities as tombstones so an app restart cannot recreate sends.
         if channel not in CHANNELS:return
-        with self._lock,self._db() as db:
+        with self._lock,self._write_db() as db:
             self._generations[channel]+=1
             rows=db.execute("SELECT identity FROM channel_outbox WHERE channel=? AND state!='accepted'",(channel,)).fetchall()
             self._cancelled.update(row[0] for row in rows)

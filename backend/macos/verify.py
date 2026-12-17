@@ -1,5 +1,6 @@
 """Exercise the installed bundle, with synthetic data and no real account."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,6 +24,9 @@ assert saved['offline'] and saved['runtime']['platform'] == 'darwin'
 assert not hidden['ui']['visible'], hidden['runtime']['status']
 assert reopened['ui']['visible'] and closed['closed']
 print('Menu bar registration, restore and exit passed', flush=True)
+if 'FITNESS_SCREENSHOTS' in os.environ:
+    screenshots = Path(os.environ['FITNESS_SCREENSHOTS'])
+    screenshots.mkdir(parents=True, exist_ok=False)
 with subprocess.Popen([contents / 'MacOS/fitness', '--verify']) as proc:
     try:
         code = proc.wait(timeout=120)
@@ -48,3 +52,16 @@ assert sum(bool(c.get('sports')) for c in cases) == 9
 assert sum(bool(c.get('cancel')) for c in cases) == 3
 assert [c['planPickers'] for c in cases if c['name']=='plan'] == [True]*3
 assert [c['pickers'] for c in cases if c['name']=='policy'] == [True]*3
+
+if 'FITNESS_SCREENSHOTS' in os.environ:
+    from PIL import Image
+    pages = 'home plan orders stats logs policy notifications reminders account'.split()
+    thumbnails = set()
+    for page in pages:
+        with Image.open(screenshots / f'{page}.png') as image:
+            assert image.format == 'PNG' and image.width >= 1080 and image.height >= 800, image.size
+            sample = image.convert('RGB').resize((128, 96))
+            assert len(set(sample.getdata())) > 100, f'Empty snapshot: {page}'
+            thumbnails.add(sample.tobytes())
+            print('WebKit snapshot:', page, image.size)
+    assert len(thumbnails) == len(pages), 'Repeated page snapshots'

@@ -72,7 +72,7 @@ def publish(version):
     notes = f"""## 下载与安装
 
 - **Windows 10 / 11 x64**　下载 ZIP 并完整解压。首次使用安装 Python 3.14 x64，运行 `setup.ps1`，再双击启动脚本。
-- **Apple Silicon · macOS 15+**　下载 DMG，将 XMU Fit 拖入「应用程序」。已内置 Python 和验证码模型。当前使用临时签名，未经 Apple 公证，首次打开可能受系统限制。
+- **Apple Silicon · macOS 15+**　退出旧版，将 DMG 中的 **XMU Fit** 和 **XMU Fit 网页版** 一起拖入「应用程序」。双击网页版或从顶部 FIT 菜单选择「打开网页版」，即可通过默认浏览器使用同一后台。当前使用临时签名，未经 Apple 公证，首次打开可能受系统限制。
 
 两个安装包分别附有 SHA-256 校验文件。自动化测试使用离线数据，未执行真实预约。
 

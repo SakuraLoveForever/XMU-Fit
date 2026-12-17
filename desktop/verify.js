@@ -325,6 +325,12 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
         if (currentPage !== nav.find(([key]) => key === page)?.[1])
           throw Error("render page " + JSON.stringify({expected:page,currentPage}));
         if (!document.querySelector("main")) throw Error("render " + name);
+        if (s.screenshots && compact === null && (name === page || page === "settings")) {
+          // Capture the settled page before the keyboard and disclosure checks scroll it.
+          document.querySelector("main").scrollTop = 0;
+          await delay(350);
+          await call("verify_snapshot", {name});
+        }
         if (name === "notifications") {
           const details = document.querySelector("details");
           if (!details || details.open) throw Error("disclosure");

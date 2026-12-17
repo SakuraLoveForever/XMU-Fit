@@ -11,10 +11,22 @@ import auth
 from runtime_common import Runtime
 from platform_support import data_root
 
+STARTED_NS = time.time_ns()
+
+
+def web_test_directory():
+    value = os.environ.get('FITNESS_WEB_TEST_DIR', '')
+    if not value or os.environ.get('FITNESS_OFFLINE_STORAGE') != '1':
+        return None
+    path = Path(value)
+    if not path.is_absolute() or not path.is_dir():
+        raise ValueError('网页验收目录必须是已存在的绝对路径')
+    return path
+
 
 def _instance_path(name):
     # Per-user private directory avoids shared /tmp activation files.
-    root = data_root()/'runtime'
+    root = (web_test_directory() or data_root())/'runtime'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root/hashlib.sha256(name.encode()).hexdigest()
 
@@ -33,7 +45,10 @@ class SingleInstance:
         try:
             fcntl.flock(self.handle, fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
-            self.path.touch()
+            if os.environ.get('FITNESS_OPEN_BROWSER') == '1':
+                self.path.with_suffix('.browser').write_text(str(time.time_ns()), encoding='ascii')
+            else:
+                self.path.touch()
             return False
         self.primary=True
         self.path.touch()
@@ -57,7 +72,7 @@ _menu_target_class=None
 
 
 class NativeTray:
-    LABELS=[('open','打开窗口'),('orders','我的预约'),('logs','运行日志'),('pause','暂停任务'),('resume','恢复任务'),('exit','退出')]
+    LABELS=[('open','打开窗口'),('web_open','打开网页版'),('orders','我的预约'),('logs','运行日志'),('pause','暂停任务'),('resume','恢复任务'),('exit','退出')]
 
     def __init__(self,emit):
         self.emit=emit

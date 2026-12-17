@@ -10,9 +10,37 @@ type Reply=Result<Value,String>;
 type Job=(Value,Option<mpsc::Sender<Reply>>);
 struct Link { tx:mpsc::Sender<Job>, verify:bool }
 
+#[cfg(target_os="macos")]
+async fn snapshot(window: WebviewWindow, name: &str) -> Reply {
+    use std::ffi::{c_char, c_void, CString};
+    extern "C" { fn fitness_snapshot(view: *mut c_void, path: *const c_char); }
+    if !matches!(name, "home" | "plan" | "orders" | "stats" | "logs" |
+        "policy" | "notifications" | "reminders" | "account") {
+        return Err("Invalid snapshot name".into());
+    }
+    let folder = env::var_os("FITNESS_SCREENSHOTS").ok_or("No screenshot directory")?;
+    let file = std::path::PathBuf::from(folder).join(format!("{name}.png"));
+    let path = CString::new(file.to_str().ok_or("Invalid path")?).map_err(|_| "Invalid path")?;
+    window.with_webview(move |view| {
+        // The helper copies the path and requests an asynchronous snapshot on the UI thread.
+        unsafe { fitness_snapshot(view.inner(), path.as_ptr()); }
+    }).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        for _ in 0..100 {
+            if file.is_file() { return Ok(json!(true)); }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(format!("WebKit snapshot timed out: {}", file.display()))
+    }).await.map_err(|_| "Screenshot task interrupted")?
+}
+
 #[tauri::command]
 async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)->Reply{
     if window.label()!="main" {return Err("窗口无效".into())}
+    #[cfg(target_os="macos")]
+    if link.verify && payload["action"]=="verify_snapshot" {
+        return snapshot(window, payload["name"].as_str().ok_or("Missing name")?).await;
+    }
     if payload["action"]=="verify_size" && link.verify {
         let size=if payload["standard"]==true {(1080.,800.)} else if payload["compact"]==true {(660.,620.)}else{(860.,760.)};
         #[cfg(windows)]
@@ -75,7 +103,11 @@ fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box
             if let Some(tx)=reply {let _=tx.send(Ok(state));}
             break
         }
-        if verify {state["verify"]=json!(true);}
+        if verify {
+            state["verify"]=json!(true);
+            #[cfg(target_os="macos")]
+            if env::var_os("FITNESS_SCREENSHOTS").is_some() {state["screenshots"]=json!(true);}
+        }
         else if let Some(visible)=state["ui"]["visible"].as_bool(){
             let current=(visible,state["ui"]["revision"].as_u64());
             if revision!=Some(current){

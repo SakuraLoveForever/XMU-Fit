@@ -83,6 +83,13 @@ class MacRuntimeTests(unittest.TestCase):
             self.assertFalse(second.acquire())
             self.assertTrue(first.poll_requested())
             self.assertFalse(first.poll_requested())
+            browser=SingleInstance(name)
+            try:
+                with patch.dict(os.environ,FITNESS_OPEN_BROWSER='1'):
+                    self.assertFalse(browser.acquire())
+                self.assertFalse(first.poll_requested())
+                self.assertTrue(first.path.with_suffix('.browser').is_file())
+            finally:browser.close()
         finally:second.close();first.close()
         third=SingleInstance(name)
         try:self.assertTrue(third.acquire())

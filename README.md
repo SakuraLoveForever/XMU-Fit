@@ -26,7 +26,7 @@ XMU Fit 是面向厦门大学翔安、思明校区的非官方个人项目。你
 
 ## 第一次使用
 
-**Mac 用户**请查看 [Apple Silicon 安装与测试](backend/macos/README.md)。下面的解压和 Python 安装流程仅适用于 Windows。
+**Mac 用户**请把 DMG 中的 **XMU Fit** 和 **XMU Fit 网页版** 一起拖入「应用程序」。双击前者打开桌面窗口，双击后者打开默认浏览器。也可以从顶部 FIT 菜单选择「打开网页版」。详见 [Apple Silicon 安装与测试](backend/macos/README.md)。下面的解压和 Python 安装流程仅适用于 Windows。
 
 ### 1　下载并解压
 

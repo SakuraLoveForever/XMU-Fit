@@ -74,6 +74,8 @@ class Bridge:
             actions={'orders':lambda:self.show('我的预约'), 'logs':lambda:self.show('运行日志'),
                      'pause':self.app.stop, 'resume':self.app.start, 'exit':self.exit})
         self.runtime.show = self.show
+        if sys.platform == 'darwin':
+            self.runtime.enable_tray()
         self.app.runtime = self.runtime
         self.f.sync_runtime()
         self.f.prepare_channels()
@@ -427,12 +429,20 @@ class Bridge:
         else:
             from windows.web_entry import BrowserEntry
         browser = BrowserEntry(self.instance_name, self.requests)
+        def open_browser(initial=False):
+            try:
+                browser.open()
+                if initial and self.runtime.enable_tray():
+                    self.visible=False
+            except Exception:
+                self.show()
+                self.app.status.set('无法打开本地网页，请检查默认浏览器和网页文件')
+        if sys.platform == 'darwin':
+            self.runtime.actions['web_open']=open_browser
         def browser_tick(first=False):
             try:
                 if first:
-                    browser.open()
-                    if self.runtime.enable_tray():
-                        self.visible = False
+                    open_browser(initial=True)
                 else:
                     browser.poll()
             except Exception:
@@ -440,7 +450,8 @@ class Bridge:
                 self.app.status.set('无法打开本地网页，请检查默认浏览器和网页文件')
             if not self.closed:
                 self.app.after(300, browser_tick)
-        browser_tick(not self.offline and os.environ.pop('FITNESS_OPEN_BROWSER','') == '1')
+        test_browser=sys.platform=='darwin' and bool(os.environ.get('FITNESS_WEB_TEST_DIR'))
+        browser_tick((not self.offline or test_browser) and os.environ.pop('FITNESS_OPEN_BROWSER','') == '1')
         def read():
             for line in sys.stdin:
                 self.requests.put(line)
@@ -500,7 +511,13 @@ def main():
     sys.stdin.reconfigure(encoding='utf-8')
     sys.stdout.reconfigure(encoding='utf-8',line_buffering=True)
     sys.stderr.reconfigure(encoding='utf-8')
-    Bridge(args.offline).run()
+    offline=args.offline
+    if sys.platform=='darwin' and os.environ.get('FITNESS_WEB_TEST_DIR'):
+        os.environ['FITNESS_OFFLINE_STORAGE']='1'
+        from macos.runtime import web_test_directory
+        web_test_directory()
+        offline=True
+    Bridge(offline).run()
 
 
 if __name__=='__main__':main()

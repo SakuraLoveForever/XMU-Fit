@@ -8,7 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export LOCALAPPDATA="$work/profile"
 mkdir -p "$LOCALAPPDATA"
-python tests/run.py test_captcha_solver test_booking test_desktop_bridge test_runtime_macos test_platform_support
+python tests/run.py test_captcha_solver test_booking test_desktop_bridge test_runtime_macos test_platform_support test_macos_web test_local_web
 npm --prefix desktop run build -- --mode browser --outDir web
 app="$work/image/XMU Fit.app"
 contents="$app/Contents"
@@ -18,6 +18,8 @@ cp desktop/src-tauri/target/release/fitness "$contents/MacOS/"
 python desktop/package_ci.py "$resources/THIRD-PARTY-NOTICES.txt"
 cp LICENSE.upstream LICENSE.ddddocr "$resources/"
 python backend/macos/bundle.py "$contents" "$work"
+web="XMU Fit 网页版.app"
+codesign --force --sign - "$work/image/$web"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 ln -s /Applications "$work/image/Applications"
@@ -26,8 +28,13 @@ hdiutil create -ov -fs HFS+ -format UDZO -volname "XMU Fit" -srcfolder "$work/im
 hdiutil verify "$dmg"
 mkdir -p "$work/mount"
 hdiutil attach -readonly -nobrowse -mountpoint "$work/mount" "$dmg"
-ditto "$work/mount/XMU Fit.app" "$work/Installed Fit.app"
+mkdir "$work/Installed Apps"
+for name in "XMU Fit.app" "$web"; do
+  ditto "$work/mount/$name" "$work/Installed Apps/$name"
+  codesign --verify --deep --strict "$work/Installed Apps/$name"
+done
 hdiutil detach "$work/mount"
-codesign --verify --deep --strict "$work/Installed Fit.app"
-python backend/macos/verify.py "$work/Installed Fit.app"
+python backend/macos/verify.py "$work/Installed Apps/XMU Fit.app"
+xcrun clang -fobjc-arc -framework AppKit -framework WebKit backend/macos/verify_web.m -o "$work/check-web"
+python backend/macos/verify_web.py "$work/Installed Apps" "$work/check-web"
 (cd desktop/dist-mac && shasum -a 256 *.dmg > XMU-Fit-macOS-arm64.sha256)

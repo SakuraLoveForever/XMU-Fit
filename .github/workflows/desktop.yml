@@ -118,7 +118,15 @@ jobs:
         if: runner.os == 'macOS'
         env:
           FITNESS_KEYCHAIN_TEST: '1'
+          FITNESS_SCREENSHOTS: ${{ runner.temp }}/macOS-screenshots
         run: bash backend/macos/build.sh
+      - name: Upload Mac page screenshots
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v6
+        with:
+          name: macOS-screenshots
+          path: ${{ runner.temp }}/macOS-screenshots/*.png
+          if-no-files-found: error
       - uses: actions/upload-artifact@v6
         if: runner.os == 'macOS'
         with:
@@ -131,7 +139,7 @@ jobs:
 
   publish:
     needs: [version, desktop]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.publish == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.publish == 'true' && !contains(github.event.head_commit.message, '[skip release]')
     runs-on: ubuntu-latest
     permissions:
       contents: write
