@@ -1,3 +1,5 @@
+<a id="top"></a>
+
 <div align="center">
 
 <img src="docs/images/banner.png" width="100%" alt="XMU FIT 厦大体育预约助手，支持 Windows、macOS 桌面和本地网页" />
@@ -15,7 +17,7 @@
 [![下载 Windows 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E7%89%88-x64-6354D7?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
 [![下载 Mac 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-Apple_Silicon-212338?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
 
-[全部版本与校验文件](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 安装说明](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)　·　[English](#quick-start)
+[全部版本与校验文件](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 安装说明](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)　·　[加入交流群](#加入社区)　·　[English](#quick-start)
 
 </div>
 
@@ -213,4 +215,30 @@ bash scripts/macos/build.sh
       <img alt="XMU Fit 的 GitHub Star 数量随时间的变化" width="720" src="https://api.star-history.com/svg?repos=SakuraLoveForever/XMU-Fit&amp;type=date&amp;legend=top-left">
     </picture>
   </a>
+</div>
+
+## 加入社区
+
+<div align="center">
+
+<a href="docs/images/qq-group.png"><img src="docs/images/community-banner.png" width="100%" alt="加入 XMU Fit 交流群，交流使用体验、反馈问题和提出建议。点击查看高清入群二维码。" /></a>
+
+**QQ 群号：`1138337214`**
+
+用 QQ 扫码，或复制群号搜索入群。手机上可点击横幅查看高清二维码。
+
+[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)　·　[下载最新版](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[返回顶部 ↑](#top)
+
+</div>
+
+---
+
+<div align="center">
+
+**XMU FIT**
+
+让预约更简单，让运动成为日常。
+
+*Made with ♥ for XMUers.*
+
 </div>
