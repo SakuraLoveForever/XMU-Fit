@@ -36,9 +36,10 @@ class PolicyTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
-    def test_once_bounded_window_and_completed(self):
+    def test_once_trigger_minute_ignores_legacy_window_and_completed(self):
         plan=Plan(dict(once="2026-12-18T07:00",window_minutes=15))
-        moment=datetime(2026,12,18,7,15,tzinfo=BEIJING)
+        moment=datetime(2026,12,18,7,0,59,tzinfo=BEIJING)
+        self.assertNotIn("window_minutes",plan.serialize())
         key,day=plan.due(moment)
         self.assertEqual(day,"2026-12-19")
         self.assertIsNone(plan.due(moment,[key]))
@@ -53,13 +54,11 @@ class PlanTests(unittest.TestCase):
         plan=Plan(dict(weekly_rules={"4":{"times":["18:00-19:00"],"rest":False}},exceptions={"2027-01-01":{"times":["19:30-21:00"]}}))
         self.assertEqual(plan.rules_for("2027-01-01")["times"],["19:30-21:00"])
 
-    def test_weekly_window_survives_midnight(self):
+    def test_weekly_does_not_start_late_after_midnight(self):
         plan=Plan(dict(mode="weekly",open_time="23:55",window_minutes=15,entry_offset=1))
         moment=datetime(2027,1,1,0,5,tzinfo=BEIJING)
-        key,entry=plan.due(moment)
-        self.assertEqual(entry,"2027-01-01")
-        self.assertTrue(key.startswith("2026-12-31"))
-        self.assertEqual(plan.next(moment)[1],entry)
+        self.assertIsNone(plan.due(moment))
+        self.assertEqual(plan.next(moment)[1],"2027-01-02")
 
 
 class DesktopFlowTests(unittest.TestCase):

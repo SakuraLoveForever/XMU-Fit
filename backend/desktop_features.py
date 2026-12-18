@@ -14,6 +14,9 @@ from scheduling import Plan
 from statistics_store import StatisticsStore
 from booking import RetryLater
 
+# Bound running jobs only; never use this duration to authorize a late start.
+PLAN_RUN_LIMIT = timedelta(minutes=15)
+
 
 class NetworkWait(RetryLater):
     network_failure=True
@@ -127,7 +130,7 @@ class DesktopFeatures:
             if upcoming:
                 when, _ = upcoming
                 moment = self.current_time()
-                if when - timedelta(minutes=self.plan.preflight_minutes) <= moment <= when + timedelta(minutes=self.plan.window_minutes):
+                if when - timedelta(minutes=self.plan.preflight_minutes) <= moment < self.plan.trigger_end(when):
                     return "预约计划预检或执行时段内"
         return ""
 
@@ -139,7 +142,7 @@ class DesktopFeatures:
         old_client, generation, scope, key, wall, monotonic = verified
         age = time.monotonic() - monotonic
         wall_age = (self.current_time() - wall).total_seconds()
-        expected = deadline - timedelta(minutes=self.plan.window_minutes)
+        expected = deadline - PLAN_RUN_LIMIT
         return (old_client is client and generation == self.app.generation
                 and scope == (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))
                 and key == expected.isoformat()
@@ -290,10 +293,9 @@ class DesktopFeatures:
         self.open_time = tk.StringVar(value=self.plan.open_time)
         self.weekdays = tk.StringVar(value=",".join(str(x+1) for x in self.plan.weekdays))
         self.offset = tk.StringVar(value=str(self.plan.entry_offset))
-        self.window = tk.StringVar(value=str(self.plan.window_minutes))
         self.preflight = tk.StringVar(value=str(self.plan.preflight_minutes))
         self.exceptions = tk.StringVar(value=",".join(k+"="+("1" if v else "0") for k,v in self.plan.exceptions.items() if isinstance(v,bool)))
-        for label, var, choices in [("类型",self.mode,["once","weekly"]),("一次时间 YYYY-MM-DDTHH:MM",self.once,None),("每周操作时刻 HH:MM",self.open_time,None),("入场星期 1–7（逗号分隔）",self.weekdays,None),("入场日期相对操作日天数",self.offset,None),("允许晚启动/延迟开放窗口（分钟）",self.window,None),("提前检查登录（分钟）",self.preflight,None),("日期例外 YYYY-MM-DD=1或0",self.exceptions,None)]:
+        for label, var, choices in [("类型",self.mode,["once","weekly"]),("一次时间 YYYY-MM-DDTHH:MM",self.once,None),("每周操作时刻 HH:MM",self.open_time,None),("入场星期 1–7（逗号分隔）",self.weekdays,None),("入场日期相对操作日天数",self.offset,None),("提前检查登录（分钟）",self.preflight,None),("日期例外 YYYY-MM-DD=1或0",self.exceptions,None)]:
             row = ttk.Frame(box); row.pack(fill="x", pady=3)
             ttk.Label(row,text=label,width=36).pack(side="left")
             widget = ttk.Combobox(row,textvariable=var,values=choices,state="readonly",width=24) if choices else ttk.Entry(row,textvariable=var,width=28)
@@ -324,8 +326,8 @@ class DesktopFeatures:
         if any(x not in range(7) for x in weekdays): raise ValueError()
         datetime.strptime(self.open_time.get(),"%H:%M")
         datetime.fromisoformat(self.once.get())
-        offset=int(self.offset.get()); window=int(self.window.get()); preflight=int(self.preflight.get())
-        if offset not in (0,1) or not 0<=window<=120 or not 0<=preflight<=120: raise ValueError()
+        offset=int(self.offset.get()); preflight=int(self.preflight.get())
+        if offset not in (0,1) or not 0<=preflight<=120: raise ValueError()
         exceptions={}
         for text in self.exceptions.get().split(","):
             if text.strip():
@@ -333,7 +335,7 @@ class DesktopFeatures:
                 if value not in ("0","1"): raise ValueError()
                 exceptions[day]=value=="1"
         exceptions={**{key:value for key,value in self.plan.exceptions.items() if isinstance(value,dict)},**exceptions}
-        return Plan(dict(enabled=True,mode=self.mode.get(),once=self.once.get(),weekdays=weekdays,open_time=self.open_time.get(),entry_offset=offset,window_minutes=window,preflight_minutes=preflight,exceptions=exceptions,weekly_rules=self.plan.weekly_rules))
+        return Plan(dict(enabled=True,mode=self.mode.get(),once=self.once.get(),weekdays=weekdays,open_time=self.open_time.get(),entry_offset=offset,preflight_minutes=preflight,exceptions=exceptions,weekly_rules=self.plan.weekly_rules))
 
     def save_day_rule(self):
         from datetime import datetime
@@ -373,7 +375,7 @@ class DesktopFeatures:
     def enable_plan(self):
         try:
             self.plan=self.read_plan(); self.plan.authorized_at=now().isoformat(); self.app.persist(); self.preview_plan();self.sync_runtime()
-        except (ValueError, TypeError): self.plan_status.set("请检查时间、星期、例外与窗口格式")
+        except (ValueError, TypeError): self.plan_status.set("请检查时间、星期、例外与预检时间格式")
 
     def disable_plan(self):
         self.plan.enabled=False; self.app.persist(); self.plan_status.set("计划已关闭");self.sync_runtime()
@@ -707,11 +709,11 @@ class DesktopFeatures:
                 if "times" in rules:
                     self.day_times[entry]={"times":list(rules["times"]),"priority":rules.get("priority","latest")}
                     app.selection.times=set(rules["times"])
-                app.start(context={"deadline":__import__('datetime').datetime.fromisoformat(key)+timedelta(minutes=self.plan.window_minutes),"mode":"scheduled"})
+                app.start(context={"deadline":__import__('datetime').datetime.fromisoformat(key)+PLAN_RUN_LIMIT,"mode":"scheduled"})
                 if app.monitoring:
                     self.completed_plans.add(key); self.persist_plan_completion()
             upcoming=self.plan.next(completed=self.completed_plans)
-            self.plan_status.set(f"下一次 {upcoming[0]:%m-%d %H:%M} → {upcoming[1]}" if upcoming else "本轮计划已结束/错过窗口")
+            self.plan_status.set(f"下一次 {upcoming[0]:%m-%d %H:%M} → {upcoming[1]}" if upcoming else "本轮计划已结束或错过执行时间")
         self.sync_runtime()
         self.timer=app.after(1000,self.tick)
 

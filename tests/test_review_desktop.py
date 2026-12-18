@@ -95,12 +95,12 @@ class ReviewDesktopTests(unittest.TestCase):
         start.assert_not_called()
 
     def test_weekly_midnight_expiry_and_boundary(self):
-        moment=now().replace(hour=0,minute=10,second=0,microsecond=0)
-        plan=Plan({'mode':'weekly','open_time':'23:55','window_minutes':15,'enabled':True})
+        moment=now().replace(hour=23,minute=59,second=59,microsecond=0)
+        plan=Plan({'mode':'weekly','open_time':'23:59','authorized_at':moment.replace(second=0).isoformat(),'enabled':True})
         self.assertEqual(plan.expired(moment),[])
         expired=plan.expired(moment+timedelta(seconds=1))
         self.assertEqual(len(expired),1)
-        self.assertEqual(expired[0][1],moment.date().isoformat())
+        self.assertEqual(expired[0][1],(moment.date()+timedelta(days=1)).isoformat())
         self.assertEqual(plan.expired(moment+timedelta(seconds=1),[expired[0][0].isoformat()]),[])
 
     def test_manual_stop_waiting_plan_releases_power_and_does_not_restart(self):

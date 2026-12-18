@@ -123,7 +123,6 @@ function Plan({ s, run, busy }) {
           "open_time",
           "weekdays",
           "offset",
-          "window",
           "preflight",
           "exceptions",
         ].map((k) => [k, p[k] ?? ""]),
@@ -254,12 +253,6 @@ function Plan({ s, run, busy }) {
                   )}
                 </div>
               </Field>
-            )}
-            {field(
-              "window",
-              "允许晚启动窗口（分钟）",
-              "number",
-              "0–120，错过窗口后不补交",
             )}
             {field(
               "preflight",

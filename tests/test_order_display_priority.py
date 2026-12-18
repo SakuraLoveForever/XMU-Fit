@@ -130,7 +130,7 @@ class OrderDisplayPriorityTests(unittest.TestCase):
         f.validate_client = Mock()
         fixture.WindowTests.sync_worker(self)
         moment = now().replace(microsecond=0)
-        deadline = moment + timedelta(minutes=f.plan.window_minutes)
+        deadline = moment + timedelta(minutes=15)
         with patch.object(f, 'current_time', return_value=moment):
             f._plan_validation = (a.client, a.generation, (16, 14), moment.isoformat(), moment, time.monotonic())
             a.start(context={'mode': 'scheduled', 'deadline': deadline})

@@ -127,6 +127,7 @@ b.run()
     def test_04_plans_and_rules(self):
         state=self.request('plan_preview',values={'mode':'weekly','open_time':'07:00','weekdays':'1,2,3,4,5','offset':'1','window':'15','preflight':'5','exceptions':''})
         self.assertNotIn('error',state)
+        self.assertNotIn('window',state['plan'])
         self.assertIn('入场',state['plan']['preview'])
         state=self.request('day_rule',values={'rule_day':'1','rule_times':'08:30-10:00','rule_priority':'earliest','rule_rest':False})
         self.assertEqual(state['plan']['status'],'该入场日规则已保存')

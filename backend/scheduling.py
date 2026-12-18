@@ -1,4 +1,4 @@
-"""Beijing one-shot/weekly scheduler with explicit bounded late policy."""
+"""Beijing one-shot/weekly scheduler at minute precision."""
 from datetime import datetime, timedelta
 from policies import BEIJING, now
 
@@ -12,7 +12,6 @@ class Plan:
         self.weekdays = tuple(int(x) for x in data.get("weekdays", range(7)))
         self.open_time = data.get("open_time", "07:00")
         self.preflight_minutes = max(0, int(data.get("preflight_minutes", 5)))
-        self.window_minutes = max(0, int(data.get("window_minutes", 15)))
         self.entry_offset = int(data.get("entry_offset", 1))
         self.exceptions = dict(data.get("exceptions", {}))
         self.weekly_rules = dict(data.get("weekly_rules", {}))
@@ -50,6 +49,10 @@ class Plan:
                 result.append((datetime.combine(operation, datetime.min.time(), BEIJING).replace(hour=hour, minute=minute), entry.isoformat()))
         return result
 
+    @staticmethod
+    def trigger_end(when):
+        return when.replace(second=0, microsecond=0) + timedelta(minutes=1)
+
     def due(self, moment=None, completed=()):
         moment = moment or now()
         candidates=self.occurrences(moment-timedelta(days=1),days=8) if self.mode=='weekly' else self.occurrences(moment)
@@ -57,7 +60,7 @@ class Plan:
             key = when.isoformat()
             if key in completed:
                 continue
-            if when <= moment <= when + timedelta(minutes=self.window_minutes):
+            if when <= moment < self.trigger_end(when):
                 return key, entry
         return None
 
@@ -77,7 +80,7 @@ class Plan:
                 except ValueError:continue
             candidates.sort(key=lambda row:row[0])
         return next(((when, entry) for when, entry in candidates
-                     if when.isoformat() not in completed and when + timedelta(minutes=self.window_minutes) >= moment), None)
+                     if when.isoformat() not in completed and moment < self.trigger_end(when)), None)
 
     def expired(self,moment=None,completed=()):
         moment=moment or now()
@@ -85,4 +88,4 @@ class Plan:
         authorized=datetime.fromisoformat(self.authorized_at) if self.authorized_at else None
         if authorized and authorized.tzinfo is None:authorized=authorized.replace(tzinfo=BEIJING)
         return [(when,entry) for when,entry in candidates if when.isoformat() not in completed
-                and when+timedelta(minutes=self.window_minutes)<moment and (authorized is None or when>=authorized)]
+                and self.trigger_end(when) <= moment and (authorized is None or when>=authorized)]

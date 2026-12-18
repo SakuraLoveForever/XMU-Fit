@@ -14,7 +14,7 @@ import tempfile
 import threading
 
 ROOT = Path(__file__).resolve().parent
-PLAN_FIELDS = ('mode','once','open_time','weekdays','offset','window','preflight','exceptions')
+PLAN_FIELDS = ('mode','once','open_time','weekdays','offset','preflight','exceptions')
 SETTING_FIELDS = ('notifications','prewarm','stats_enabled','continuous','tomorrow_first','shared_times','auto_resume','ordered','cutoff','activated')
 
 
@@ -302,12 +302,14 @@ class Bridge:
             self.editable()
             old={key:getattr(f,key).get() for key in PLAN_FIELDS}
             try:
-                self.set_vars(f,self.values(request),PLAN_FIELDS)
+                values = dict(self.values(request))
+                values.pop("window", None)  # Older desktop clients still send this field.
+                self.set_vars(f,values,PLAN_FIELDS)
                 if f.mode.get() not in ('once','weekly'):raise ValueError()
                 candidate=f.read_plan()
             except (ValueError,TypeError):
                 self.set_vars(f,old,PLAN_FIELDS)
-                raise ValueError('请检查时间、星期、例外与窗口格式') from None
+                raise ValueError('请检查时间、星期、例外与预检时间格式') from None
             if any(isinstance(rule,dict) and isinstance(candidate.exceptions.get(day),bool)
                    for day,rule in f.plan.exceptions.items()):
                 self.set_vars(f,old,PLAN_FIELDS)
