@@ -53,7 +53,7 @@ class IsolatedSolver:
         return subprocess.Popen(
             worker_command('ocr'),
             env=(dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
-                 if sys.platform == 'win32' else dict(os.environ)),
+                 if sys.platform == 'win32' and sys.prefix != sys.base_prefix else dict(os.environ)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 

@@ -55,3 +55,31 @@ class MonitorStartBridgeTests(unittest.TestCase):
             state = self.request('selection', monitor_start=value)
             self.assertNotIn('error', state)
             self.assertEqual(state['monitor_start'], value)
+
+    def test_independent_column_selection(self):
+        state = self.request('settings_save', values={'shared_times': True})
+        self.assertTrue(state['settings']['shared_times'])
+        left, right = state['dates']
+        original = state['times']
+        times = [s['time'] for s in state['slots'] if s['date'] == left and not s.get('paid')]
+        self.assertTrue(times)
+        for day, other in ((left, right), (right, left)):
+            for selected in (times, []):
+                state = self.request('selection', day=day, times=selected, independent=True)
+                self.assertNotIn('error', state)
+                self.assertFalse(state['settings']['shared_times'])
+                self.assertEqual(state['day_times'][day]['times'], selected)
+                self.assertEqual(state['day_times'][other]['times'], original)
+            original = []
+
+    def test_recent_order_limit(self):
+        self.assertEqual(self.request('snapshot')['recent_order_limit'], 5)
+        for count in (1, 1000, 3):
+            response = self.request('recent_order_limit_set', limit=count)
+            self.assertNotIn('error', response)
+            self.assertEqual(response['recent_order_limit'], count)
+        for bad in (0, 1001, -1, 1.5, True, '5.2', None):
+            with self.subTest(limit=bad):
+                response = self.request('recent_order_limit_set', limit=bad)
+                self.assertIn('error', response)
+                self.assertEqual(self.request('snapshot')['recent_order_limit'], 3)

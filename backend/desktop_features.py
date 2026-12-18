@@ -103,7 +103,7 @@ class DesktopFeatures:
         ttk.Button(pages["运行日志"], text="打开运行日志 / 成功记录 / 异常", command=app.show_logs).pack(anchor="w", padx=16, pady=16)
         try:
             from orders_view import OrdersView
-            self.orders = OrdersView(pages["我的预约"], lambda: app.client, app.background, reader_factory=self.orders_reader, history_load=app.storage_load)
+            self.orders = OrdersView(pages["我的预约"], lambda: app.client, app.background, reader_factory=self.orders_reader, history_load=app.storage_load, query_allowed=self.orders_priority_reason)
             self.orders.on_reconciled=self.apply_reconciliation
             self.orders.pack(fill="both", expand=True)
         except ImportError:
@@ -116,12 +116,47 @@ class DesktopFeatures:
             self.identity = None
         self.timer = app.after(1000, self.tick)
 
+    def orders_priority_reason(self):
+        app = self.app
+        if app.monitoring:
+            return "自动预约监控中"
+        if app.submitting:
+            return "预约或取消操作处理中"
+        if self.plan.enabled and not app.test_mode:
+            upcoming = self.pending_plan()
+            if upcoming:
+                when, _ = upcoming
+                moment = self.current_time()
+                if when - timedelta(minutes=self.plan.preflight_minutes) <= moment <= when + timedelta(minutes=self.plan.window_minutes):
+                    return "预约计划预检或执行时段内"
+        return ""
+
+    def take_plan_preflight(self, client, deadline):
+        verified = getattr(self, "_plan_validation", None)
+        self._plan_validation = None
+        if not verified or deadline is None:
+            return False
+        old_client, generation, scope, key, wall, monotonic = verified
+        age = time.monotonic() - monotonic
+        wall_age = (self.current_time() - wall).total_seconds()
+        expected = deadline - timedelta(minutes=self.plan.window_minutes)
+        return (old_client is client and generation == self.app.generation
+                and scope == (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))
+                and key == expected.isoformat()
+                and 0 <= age <= 90 and abs(age - wall_age) <= 5)
+
+    def pause_order_display(self):
+        reason = self.orders_priority_reason()
+        if reason and hasattr(self, "orders"):
+            self.orders.pause_for_booking(reason)
+
     def orders_reader(self, booking, *, active_only=False, cached=False):
         # Capture immutable credentials on the Tk thread. This private HTTP
         # session never changes the booking client's stadium context or lock.
         snapshot = self._reminder_session
         generation = self.app.generation
         cache_name = 'orders-history-' + booking.account
+        recent_limit = self.app.recent_order_limit
         try:
             saved = self.app.storage_load(cache_name) or {}
         except (OSError, ValueError, TypeError):
@@ -135,10 +170,14 @@ class DesktopFeatures:
             client = ApiClient()
             try:
                 client.set_session_token(snapshot.sid)
+                if hasattr(self.app, 'test_cancellations'):
+                    self.app.test_cancellations.restore_order_links(booking)
                 result = fetch_orders(XdtyApi(client,snapshot.uid),progress=progress,on_records=on_records,
                                     monitor_ids=set() if active_only else None,
                                     saved_history=None if active_only else details,
-                                    reuse_saved=cached)
+                                    reuse_saved=not active_only,
+                                    recent_order_limit=None if active_only else recent_limit,
+                                    unlock_ids=() if cached or active_only else booking.order_unlock_candidates())
                 if result.complete and not active_only:
                     if progress: progress('正在保存已查询的历史记录…')
                     # Commit only on the Tk callback after generation/account checks.
@@ -206,6 +245,8 @@ class DesktopFeatures:
             from reminder_context import ReminderSession
             self._renewed_reminder_sessions.put((snapshot,ReminderSession(manager.session['sid'],str(manager.session['uid']),client.account)))
         try:
+            if hasattr(self.app, 'test_cancellations'):
+                self.app.test_cancellations.restore_order_links(client)
             reconciliation=client.reconcile_monitor(progress)
             if not reconciliation.snapshot.complete:
                 from booking import RetryLater
@@ -310,6 +351,8 @@ class DesktopFeatures:
 
     def restore(self):
         saved=self.app.storage_load("task_snapshot");app=self.app
+        if saved.get('mode') == 'test':
+            self.plan_status.set('上次为测试预约，请手动开始新任务');return
         if saved.get("stopped") or not saved.get("dates"):
             self.plan_status.set("没有可恢复任务，手动停止的任务不会恢复");return
         if not app.client or saved.get("account")!=getattr(app.client,"account",None):
@@ -591,11 +634,12 @@ class DesktopFeatures:
             previous,renewed=self._renewed_reminder_sessions.get_nowait()
             if not app._closing and self._reminder_session is previous:self._reminder_session=renewed
         self.expire_plans()
+        self.pause_order_display()
         self.sync_runtime()
         self.channel_hub.tick()
         if self.channel_hub.settings['windows'] and app.runtime and not self.windows_ready:
             self.prepare_channels()
-        if self.auto_resume.get() and not self.recovery_attempted and app.client and not app.busy and not app.monitoring:
+        if not app.test_mode and self.auto_resume.get() and not self.recovery_attempted and app.client and not app.busy and not app.monitoring:
             self.recovery_attempted=True;self.restore()
         while not self.reconciliations.empty():
             account,result=self.reconciliations.get_nowait()
@@ -629,14 +673,20 @@ class DesktopFeatures:
             self.reminders.check_async(app.client,hook=app.hook.get().strip(),secret=app.secret.get().strip())
         for text in self.reminders.desktop_events(getattr(app.client,"account","")):
             app.status.set(text)
-        if self.plan.enabled and not app.monitoring and not app.busy and not app.submitting and app.client:
+        if self.plan.enabled and not app.test_mode and not app.monitoring and not app.busy and not app.submitting and app.client:
             upcoming=self.plan.next(completed=self.completed_plans)
             if upcoming and upcoming[0].isoformat() not in self.preflight_done and now() >= upcoming[0]-timedelta(minutes=self.plan.preflight_minutes):
                 key=upcoming[0].isoformat()
                 self.preflight_done.add(key)
+                client, generation = app.client, app.generation
+                scope = (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))
                 def checked(result,error):
+                    if app.client is not client or app.generation != generation:
+                        return
                     self.plan_status.set("登录预检通过" if not error else "登录预检未通过，请及时重新认证")
-                if not app.work(lambda:self.validate_client(app.client),checked):
+                    self._plan_validation = ((client, generation, scope, key, self.current_time(), time.monotonic())
+                                             if not error else None)
+                if not app.work(lambda:self.validate_client(client),checked):
                     self.preflight_done.discard(key)
                 self.timer=app.after(1000,self.tick)
                 return

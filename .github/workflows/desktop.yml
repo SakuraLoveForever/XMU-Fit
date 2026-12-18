@@ -100,18 +100,19 @@ jobs:
           Set-TimeZone -Id "China Standard Time"
           npm.cmd --prefix desktop run build -- --mode browser --outDir web
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item desktop/src-tauri/target/release/fitness.exe desktop/Fitness.exe
+          .venv/Scripts/python.exe desktop/package_ci.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path release/Windows/Fitness.exe -PathType Leaf)) { throw "Missing packaged executable" }
           .venv/Scripts/python.exe tests/run.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .venv/Scripts/python.exe desktop/verify.py ci
-      - name: Package Windows
-        if: runner.os == 'Windows'
-        run: .venv/Scripts/python.exe desktop/package_ci.py
       - uses: actions/upload-artifact@v6
         if: runner.os == 'Windows'
         with:
           name: XMU-Fit-Windows-x64
-          path: desktop/dist-win/
+          path: |
+            release/packages/XMU-Fit-v${{ needs.version.outputs.version }}-Windows-x64.zip
+            release/packages/XMU-Fit-v${{ needs.version.outputs.version }}-Windows-x64.sha256
           if-no-files-found: error
           compression-level: 0
       - name: macOS offline tests and package
@@ -119,7 +120,7 @@ jobs:
         env:
           FITNESS_KEYCHAIN_TEST: '1'
           FITNESS_SCREENSHOTS: ${{ runner.temp }}/macOS-screenshots
-        run: bash backend/macos/build.sh
+        run: bash scripts/macos/build.sh
       - name: Upload Mac page screenshots
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v6
@@ -132,8 +133,8 @@ jobs:
         with:
           name: XMU-Fit-macOS-arm64
           path: |
-            desktop/dist-mac/*.dmg
-            desktop/dist-mac/*.sha256
+            release/packages/XMU-Fit-v${{ needs.version.outputs.version }}-macOS-arm64.dmg
+            release/packages/XMU-Fit-v${{ needs.version.outputs.version }}-macOS-arm64.sha256
           if-no-files-found: error
           compression-level: 0
 

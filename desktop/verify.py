@@ -6,7 +6,8 @@ import subprocess
 import sys
 import tempfile
 
-base = Path(__file__).resolve().parent
+root = Path(__file__).resolve().parents[1]
+executable = root / "release" / "Windows" / "Fitness.exe"
 def run(scale):
     with tempfile.TemporaryDirectory(prefix="xmu-layout-",ignore_cleanup_errors=True) as folder:
         opts = '--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows'
@@ -15,7 +16,7 @@ def run(scale):
         env = dict(os.environ,LOCALAPPDATA=folder, TEMP=folder,TMP=folder,
                    WEBVIEW2_USER_DATA_FOLDER=str(Path(folder)/'browser'),
                    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=opts)
-        proc = subprocess.Popen([base/'Fitness.exe','--verify','150' if scale=='1.5' else '100'],env=env,cwd=base)
+        proc = subprocess.Popen([executable,'--verify','150' if scale=='1.5' else '100'],env=env,cwd=executable.parent)
         path=Path(folder)/f'fitness-{proc.pid}.json'
         try:
             proc.wait(timeout=40)
@@ -30,7 +31,8 @@ def run(scale):
             print(row['name'],row.get('tab',''),row['width'],row['height'],row['focus'],row['failures'][:3])
         return report
 reports = [run(scale) for scale in ('1','1.5')]
-target=base.parent/'validation'/('desktop-'+(sys.argv[1] if len(sys.argv)>1 else 'layout')+'.json')
+target=root/'validation'/('desktop-'+(sys.argv[1] if len(sys.argv)>1 else 'layout')+'.json')
+target.parent.mkdir(exist_ok=True)
 target.write_text(json.dumps(reports,ensure_ascii=False,indent=2),'utf-8')
 for r in reports:
     assert sum(c.get("sports",False) for c in r["cases"])==9
@@ -49,4 +51,3 @@ for r in reports:
     assert len({c['tab'] for c in r['cases'] if 'tab' in c})==4
     assert [c['launchSetting'] for c in r['cases'] if c['name']=='account']==[['default-on','saved-off','restored-on','other-settings-unchanged']]*3
 assert reports[1]['dpr']>=1.49 and reports[1]['motion']=='none'
-

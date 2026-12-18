@@ -16,7 +16,7 @@ class WebEntryTests(unittest.TestCase):
             web_entry.launch()
             spawn.assert_called_once()
             self.assertEqual(spawn.call_args.kwargs['env']['FITNESS_OPEN_BROWSER'],'1')
-            self.assertEqual(spawn.call_args.args[0],[str(web_entry.ROOT/'desktop'/'Fitness.exe')])
+            self.assertEqual(spawn.call_args.args[0],[str(web_entry.ROOT/'release'/'Windows'/'Fitness.exe')])
             self.assertTrue(instance.acquire())
             opened=[]
             browser=web_entry.BrowserEntry(instance.name,queue.Queue(),opened.append)

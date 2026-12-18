@@ -34,8 +34,11 @@ class IdentityManager:
         self._register()
 
     def _register(self):
+        # 登录选项中的 0、1 等常量不能作为凭据在整行日志中替换。
+        options = {'course_id', 'term_id', 'school_id', 'login_type', 'type', 'user_type'}
+        params = self.session.get('auth_params') or {}
         register_secrets(self.session.get('sid', ''), self.session.get('uid', ''),
-                         *[str(v) for v in (self.session.get('auth_params') or {}).values()])
+                         *(str(v) for k, v in params.items() if k not in options and v is not None))
 
     def snapshot(self):
         return self._status

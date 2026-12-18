@@ -21,6 +21,8 @@ SETTING_FIELDS = ('notifications','prewarm','stats_enabled','continuous','tomorr
 class Bridge:
     def __init__(self, offline=False):
         self.offline = offline
+        from software_update import UpdateCheck
+        self.update = UpdateCheck(os.environ.get("FITNESS_VERSION", ""))
         self.visible = True
         self.page = '预约大厅'
         self.revision = 0
@@ -134,6 +136,8 @@ class Bridge:
         a,f=self.app,self.f
         from diagnostics import read_logs, read_exceptions
         all_log,success=read_logs()
+        from log_rows import parse_logs
+        log_texts = dict(all=all_log, success=success, error=read_exceptions())
         plan={k:getattr(f,k).get() for k in PLAN_FIELDS}
         plan["day_rules"] = {str(i+1): f.plan.weekly_rules[str(i)] for i in range(7)
                              if isinstance(f.plan.weekly_rules.get(str(i)),dict)}
@@ -146,14 +150,17 @@ class Bridge:
         records=[dict(cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details) for r in getattr(orders,'visible',())]
         settings={k:getattr(f,k).get() for k in SETTING_FIELDS}
         hub=f.channel_hub
+        settings.update(version=self.update.version, update=self.update.state)
         settings.update(hook_configured=bool(a.hook.get()),secret_configured=bool(a.secret.get()),
             policy_status=f.rule_status.cget('text'),
             channels={**hub.settings,'token_configured':bool(hub.token),'categories':hub.categories,'events':hub.event_filters,'status':hub.status},
             reminders={**{k:getattr(f.reminders,k) for k in ('enabled','minutes','desktop','feishu','wechat','system')},'status':f.reminders.status},
             events=dict(f.event_notifier.settings),event_status=f.event_notifier.status,
             identity={'status':f.identity.status.get(),'remember_account':f.identity.remember.get(),'auto_login':f.identity.auto.get()})
-        return dict(closed=False,offline=self.offline,status=a.status.get(),account=a.account.cget('text'),
+        test_state=a.test_cancellations.snapshot(a.test_account())
+        return dict(test_processing=bool(a._test_processing),test_blocking=test_state.get('blocking',0),test_mode=a.test_mode,test_minutes=a.test_minutes,test_pending=test_state['pending'],test_status=test_state['status'] if test_state['pending'] else a._test_error,closed=False,offline=self.offline,status=a.status.get(),account=a.account.cget('text'),
             has_session=a.client is not None,login_pending=bool(a.login_process),
+            recent_order_limit=a.recent_order_limit,
             busy=a.busy,draining=a.draining,queued_action=a.queued_action,monitoring=a.monitoring,submitting=a.submitting,
             dates=a.target_dates if a.monitoring else [(date.today()+timedelta(days=i)).isoformat() for i in range(2)],
             date=a.date.get(),both_days=a.both_days.get(),poll_seconds=a.poll_seconds,monitor_start=a.monitor_start_var.get(),priority=a.selection.priority,
@@ -163,7 +170,7 @@ class Bridge:
             slots=[dict(locked=a.slot_locks.get(s.date,{}).get(s.time,""),paid=s.price!=0,date=s.date,time=s.time,remaining=s.remaining,selected=s.selected,max_count=s.max_count,occupation=s.occupation,label=s.availability_label,area_name=s.area_name) for s in a.slots],
             plan=plan,orders={'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
             stats={'text':f.stats_view.text.get('1.0','end-1c'),'days':f.stats_view.days,'retention':f.stats_view.retention.get()},settings=settings,
-            logs={'all':all_log,'success':success,'error':read_exceptions()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
+            logs=log_texts,log_rows={key:parse_logs(value) for key,value in log_texts.items()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
             ui={'visible':self.visible,'page':self.page,'revision':self.revision})
 
     def editable(self):
@@ -207,16 +214,36 @@ class Bridge:
         if self.offline and action in ('login','validate_login','book_now','notification_test','notification_retry','identity_official','diagnostics'):
             raise ValueError('隔离验收禁止此网络或外部操作')
         if action=='snapshot':pass
+        elif action in ('update_check', 'update_download'):
+            if self.offline:raise ValueError('隔离验收禁止软件更新')
+            if action=='update_check':self.update.check()
+            else:self.update.download()
+        elif action=='web_open':
+            if self.offline:raise ValueError('隔离验收禁止打开浏览器')
+            self.runtime.actions['web_open']()
         elif action=='app_activate':self.show()
         elif action=='app_exit':self.exit()
         elif action=='refresh':
             self.seed_slots() if self.offline else a.refresh()
+        elif action=='recent_order_limit_set':
+            self.editable()
+            limit = self.module['parse_recent_order_limit'](request.get('limit'))
+            previous = a.recent_order_limit
+            a.recent_order_limit = limit
+            try:
+                a.persist()
+            except Exception:
+                a.recent_order_limit = previous
+                raise
+        elif action=='test_mode_set':
+            a.set_test_mode(request.get('enabled'),request.get('minutes'))
         elif action=='start':
             if not a.client:raise ValueError('请先登录学校账号')
             a.start()
         elif action=='stop':a.stop()
         elif action=='login':a.login()
-        elif action=='validate_login':f.identity.validate()
+        elif action=='validate_login':
+            if not a.login_process:f.identity.validate()
         elif action=='exit':
             if not self.exit():raise ValueError(a.status.get())
         elif action=='window_close':
@@ -244,6 +271,11 @@ class Bridge:
             if 'both_days' in request:a.both_days.set(request['both_days'])
             if request.get('day'):
                 day=request['day'];date.fromisoformat(day)
+                if request.get('independent') is True and f.shared_times.get():
+                    # Preserve the visible shared selection, not stale per-day values.
+                    for date_key in days:
+                        f.day_times[date_key]={'times':sorted(a.selection.times),'priority':a.selection.priority}
+                    f.shared_times.set(False)
                 f.day_times[day]={'times':times,'priority':priority}
                 if f.shared_times.get():a.selection.times=set(times);a.selection.priority=priority
             else:a.selection.times=set(times);a.selection.priority=priority
@@ -303,8 +335,8 @@ class Bridge:
             f.save_day_rule()
         elif action=='daily_limit':
             self.editable()
-            if not a.client or a.draining or f.plan.enabled:
-                raise ValueError("请先登录、暂停计划并等待当前任务结束")
+            if not a.client or a.draining:
+                raise ValueError("请先登录并等待当前任务结束")
             category = str(a.client.court["category_id"])
             enabled = request.get("enabled")
             if category not in ("2","3","8","9") or request.get("category") != category or type(enabled) is not bool:
@@ -397,8 +429,10 @@ class Bridge:
                     if not isinstance(v[key],bool):raise ValueError('开关需要布尔值')
                     var.set(v[key])
             f.identity.save_preferences()
-        elif action=='identity_clear':f.identity.clear()
-        elif action=='identity_official':f.identity.open_official()
+        elif action=='identity_clear':
+            if a.login_process or f.identity.busy:raise ValueError('请先完成或关闭认证窗口')
+            f.identity.clear()
+        elif action=='identity_official':a.login(official=True)
         elif action=='diagnostics':f.identity.show_diagnostics()
         elif action=='runtime_save':
             v=self.values(request)
@@ -442,8 +476,7 @@ class Bridge:
             except Exception:
                 self.show()
                 self.app.status.set('无法打开本地网页，请检查默认浏览器和网页文件')
-        if sys.platform == 'darwin':
-            self.runtime.actions['web_open']=open_browser
+        self.runtime.actions['web_open']=open_browser
         def browser_tick(first=False):
             try:
                 if first:
@@ -484,6 +517,8 @@ class Bridge:
                 if reply is None:
                     if len(line)>65536:raise ValueError('请求过大')
                     payload=json.loads(line)
+                if reply is not None and isinstance(payload,dict) and payload.get("action")=="web_open":
+                    raise ValueError("打开本地网页仅适用于桌面版")
                 if isinstance(payload,dict) and payload.get("action")=="secret_reveal":
                     value=self.reveal_secret(payload,browser=reply is not None)
                 else:

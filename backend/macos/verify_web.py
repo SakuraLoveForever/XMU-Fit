@@ -1,4 +1,4 @@
-"""Test both installed Finder entries using one isolated profile per scenario."""
+"""Test the installed desktop and browser modes using one isolated profile per scenario."""
 import json
 import os
 from pathlib import Path
@@ -11,13 +11,27 @@ import urllib.request
 
 folder, check = map(Path, sys.argv[1:])
 desktop = folder / 'XMU Fit.app/Contents/MacOS/fitness'
-launcher = folder / 'XMU Fit 网页版.app/Contents/MacOS/open-web'
 local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def launch(profile, count):
+def open_web(profile):
     env = dict(os.environ, FITNESS_WEB_TEST_DIR=str(profile), FITNESS_OFFLINE_STORAGE='1')
-    subprocess.run([launcher], env=env, timeout=40, check=True)
+    env['FITNESS_OPEN_BROWSER'] = '1'
+    return subprocess.Popen([desktop], env=env)
+
+
+def launch(profile, count):
+    proc = open_web(profile)
+    try:
+        assert proc.wait(timeout=40) == 0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+    return wait_for_open(profile, count)
+
+
+def wait_for_open(profile, count):
     deadline = time.monotonic() + 30
     path = profile / 'opens.txt'
     while time.monotonic() < deadline:
@@ -54,17 +68,24 @@ def stop(url):
 
 with tempfile.TemporaryDirectory() as temp:
     profile = Path(temp)
-    url = launch(profile, 1)
-    state = action(url, 'snapshot')
-    assert state['offline'] and not state['ui']['visible']
-    subprocess.run([check, url], timeout=35, check=True)
-    assert action(url, 'selection', poll_seconds=7)['poll_seconds'] == 7
-    assert launch(profile, 2) == url
-    assert action(url, 'snapshot')['poll_seconds'] == 7
-    stop(url)
-    print('Web launcher: cold start, WebKit navigation, reopen and exit passed', flush=True)
+    proc = open_web(profile)
+    try:
+        url = wait_for_open(profile, 1)
+        state = action(url, 'snapshot')
+        assert state['offline'] and not state['ui']['visible']
+        subprocess.run([check, url], timeout=35, check=True)
+        assert action(url, 'selection', poll_seconds=7)['poll_seconds'] == 7
+        assert launch(profile, 2) == url
+        assert action(url, 'snapshot')['poll_seconds'] == 7
+        stop(url)
+        assert proc.wait(timeout=15) == 0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+    print('Web mode: cold start, WebKit navigation, reopen and exit passed', flush=True)
 
-    # Start the installed desktop with no web flag. A second launcher must
+    # Start the installed desktop with no web flag. A second invocation must
     # neither replace it nor hide it, and the web exit must close that process.
     marker = next(p for p in (profile / 'runtime').iterdir() if not p.suffix)
     before = marker.stat().st_mtime_ns

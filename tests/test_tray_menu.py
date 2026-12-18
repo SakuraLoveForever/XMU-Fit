@@ -23,6 +23,9 @@ class TrayMenuTests(unittest.TestCase):
         self.end=self.stack.enter_context(patch.object(runtime,'_end_menu'))
         self.track=self.stack.enter_context(patch.object(runtime,'_track_popup_menu',return_value=0))
 
+    def command(self, action):
+        return [key for key, _ in self.tray.LABELS].index(action) + 1
+
     def test_native_binding_releases_gil_and_preserves_handles(self):
         self.stack.close()
         function=runtime._track_popup_menu
@@ -43,7 +46,7 @@ class TrayMenuTests(unittest.TestCase):
 
     def test_menu_still_works_when_foreground_is_denied(self):
         self.foreground.side_effect=win32gui.error(0,'SetForegroundWindow','denied')
-        self.track.return_value=6
+        self.track.return_value=self.command('exit')
         self.tray._popup_menu(123)
         self.tray.emit.assert_called_once_with('exit')
         self.destroy.assert_called_once_with(456)
@@ -75,7 +78,7 @@ class TrayMenuTests(unittest.TestCase):
             self.tray.close()
             self.tray._message(123,win32con.WM_CANCELMODE,0,0)
             self.tray._message(123,win32con.WM_CLOSE,0,0)
-            return 6
+            return self.command('exit')
         self.track.side_effect=track
         self.tray._popup_menu(123)
         self.end.assert_called()
@@ -90,7 +93,7 @@ class TrayMenuTests(unittest.TestCase):
         self.create.assert_called_once()
 
     def test_nested_open_is_ignored(self):
-        self.track.side_effect=lambda *args:self.tray._popup_menu(123) or 3
+        self.track.side_effect=lambda *args:self.tray._popup_menu(123) or self.command('logs')
         self.tray._popup_menu(123)
         self.create.assert_called_once()
         self.tray.emit.assert_called_once_with('logs')

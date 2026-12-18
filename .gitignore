@@ -32,3 +32,4 @@ test_replay_desktop.py
 desktop/web/
 
 /controller.spec
+/release/

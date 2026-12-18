@@ -1,9 +1,12 @@
+import Logs from "./Logs";
 import SportsPicker from "./SportsPicker";
+import TestMode, { TestModeNotice } from "./TestMode";
 import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import {
   LayoutGrid,
+  Globe,
   CalendarDays,
   Ticket,
   ChartNoAxesCombined,
@@ -86,10 +89,20 @@ function Day({ s, send, day, other }) {
     done = s.monitoring && s.completed.includes(day);
   const slots = s.slots.filter((t) => t.date === day);
   const rows = [...new Set([...slots.map((t) => t.time), ...times])].sort();
+  const selectable = rows.filter(time => !slots.find(slot => slot.time === time)?.paid);
+  const full = times.length > 0 && selectable.every(time => times.includes(time));
   return (
     <section className="day">
       <div className="dayhead">
         <h3>{dayName(day)}</h3>
+        {!allTimes && !s.monitoring && (
+          <button className="column-toggle" disabled={locked(s) || (!selectable.length && !times.length)}
+            aria-label={`${day} ${full ? "全不选" : "全选"}`}
+            title={s.settings.shared_times ? "仅修改当天，并关闭两日共用时段" : "仅修改当天"}
+            onClick={() => update({ times: full ? [] : selectable, independent: true })}>
+            {full ? "全不选" : "全选"}
+          </button>
+        )}
         {done ? (
           <span className="checkup">成功 / 需核对</span>
         ) : s.monitoring ? (
@@ -194,15 +207,16 @@ function Day({ s, send, day, other }) {
 }
 // Only refresh and restart can queue behind a stopped read. Never unlock an order.
 const canQueue = s => s.draining && !s.queued_action && !s.submitting && !s.monitoring && !s.login_pending;
+const testWait = s => s.test_processing ? "核对测试订单" : s.test_blocking > 0 ? "等待自动取消" : "";
 function Lobby({ s, send, go }) {
   const mode = badmintonMode(s);
   const dailyLimit = s.daily_limit !== false;
-  const limitLocked = locked(s) || s.draining || s.plan?.enabled || !s.has_session;
+  const limitLocked = locked(s) || s.draining || !s.has_session;
   const dates = [...s.dates].sort();
   const active = s.both_days
     ? dates
     : [dates.includes(s.date) ? s.date : dates[0]];
-  const status = s.cancelling ? "正在取消预约" : s.submitting
+  const status = s.cancelling ? "正在取消预约" : testWait(s) || (s.submitting
     ? "正在提交"
     : s.monitoring
       ? "监控中"
@@ -212,7 +226,7 @@ function Lobby({ s, send, go }) {
           ? s.queued_action ? "等待执行" : "正在结束查询"
           : s.busy
           ? "正在查询"
-          : "待启动";
+          : "待启动");
   return (
     <>
       <section className="hero">
@@ -264,6 +278,8 @@ function Lobby({ s, send, go }) {
       )}
       <SportsPicker s={s} send={send} />
       <MonitorStart s={s} send={send} />
+      <RecentOrderLimit s={s} send={send} />
+      <TestMode s={s} send={send} />
       <section className="daily-limit" aria-label="每日预约数量">
         <label>
           <input type="checkbox" checked={dailyLimit} disabled={limitLocked}
@@ -275,7 +291,7 @@ function Lobby({ s, send, go }) {
           : mode === "court"
             ? "已允许多场，将尝试该场地在所选日期的所有可预约时段，请确认可参加的时间。"
             : "已允许多场，将按优先级尝试所有勾选时段，可能预约成功多场。"}
-          {limitLocked ? " 停止任务并暂停计划后可修改。" : " 此开关按运动单独保存。"}
+          {limitLocked ? " 停止任务并等待当前操作结束后可修改。" : " 此开关按运动单独保存。"}
         </p>
       </section>
       <div className="toolbar">
@@ -319,7 +335,7 @@ function Lobby({ s, send, go }) {
       </div>
       <p className="lobbyhint">
         {s.settings.shared_times
-          ? "两天共用所选时段。"
+          ? "两天共用所选时段。使用单列全选或全不选会切换为各日独立。"
           : s.both_days
             ? s.settings.tomorrow_first
               ? "明天优先。"
@@ -332,6 +348,31 @@ function Lobby({ s, send, go }) {
         {s.monitoring ? "停止后仍须等待在途订单结果。" : ""}
       </p>
     </>
+  );
+}
+function RecentOrderLimit({ s, send }) {
+  const saved = String(s.recent_order_limit ?? 5);
+  const [value, set] = useState(saved);
+  useEffect(() => set(saved), [saved]);
+  const valid = /^[1-9]\d{0,3}$/.test(value) && Number(value) <= 1000;
+  return (
+    <form className="monitor-start" onSubmit={async event => {
+      event.preventDefault();
+      if (valid && !locked(s) && value !== saved) {
+        const result = await send("recent_order_limit_set", { limit: Number(value) });
+        if (result && !result.error) set(String(result.recent_order_limit));
+      }
+    }}>
+      <label>
+        <ShieldCheck size={17} />
+        最近核对订单数
+        <input type="number" min="1" max="1000" step="1" required aria-label="最近核对订单数"
+          aria-describedby="order-limit-help" value={value} disabled={locked(s)} onChange={e => set(e.target.value)} />
+        笔
+      </label>
+      <button disabled={locked(s) || !valid || value === saved} type="submit">保存数量</button>
+      <p id="order-limit-help">当前核对最近 {saved} 笔。同步预约和测试取消时，仍会检查有效订单、待确认订单及取消目标，防止重复预约。</p>
+    </form>
   );
 }
 function MonitorStart({ s, send }) {
@@ -421,6 +462,7 @@ function CommandBar({ s, send, page, go }) {
           className="primary launch"
           disabled={
             changed ||
+            !!testWait(s) ||
             (locked(s) && !canQueue(s)) ||
             !s.has_session ||
             (!count && mode !== "court") ||
@@ -429,62 +471,10 @@ function CommandBar({ s, send, page, go }) {
           onClick={() => send("start")}
         >
           <Play size={16} fill="currentColor" />
-          {s.cancelling ? "正在取消预约" : s.submitting ? "等待提交结果" : "开始自动预约"}
+          {s.cancelling ? "正在取消预约" : testWait(s) || (s.submitting ? "等待提交结果" : "开始自动预约")}
         </button>
       )}
     </footer>
-  );
-}
-function Logs({ s, follow, setFollow, kind, set }) {
-  const output = useRef(null);
-  const content = s.logs[kind] || "暂无记录";
-  useLayoutEffect(() => {
-    const box = output.current;
-    const top = box.scrollTop;
-    if (box.value !== content) box.value = content;
-    box.scrollTop = follow ? box.scrollHeight : top;
-  }, [content, kind, follow]);
-  useLayoutEffect(() => {
-    if (!follow) return;
-    const box = output.current;
-    const resize = new ResizeObserver(() => {
-      box.scrollTop = box.scrollHeight;
-    });
-    resize.observe(box);
-    return () => resize.disconnect();
-  }, [follow]);
-  return (
-    <section className="logs">
-      <div className="toolbar">
-        <div className="segments">
-          {Object.entries({
-            all: "全部",
-            success: "预约成功",
-            error: "异常",
-          }).map(([k, label]) => (
-            <button key={k} aria-pressed={kind === k} onClick={() => set(k)}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <span>最近 100 条</span>
-        <label className="log-follow" title="开启后，新日志到达时自动滚动到最后一行">
-          自动滚动
-          <input
-            type="checkbox"
-            role="switch"
-            checked={follow}
-            onChange={(event) => setFollow(event.target.checked)}
-          />
-        </label>
-      </div>
-      <textarea
-        readOnly
-        aria-label="日志内容"
-        ref={output}
-        className={kind}
-      />
-    </section>
   );
 }
 function App() {
@@ -496,7 +486,8 @@ function App() {
     disconnected = useRef(false),
     main = useRef(),
     testing = useRef(false),
-    busy = useRef(0);
+    busy = useRef(0),
+    locateTestMode = useRef(false);
   const [initialTab, tab] = useState("policy");
   const [follow, setFollow] = useState(true);
   const [logKind, setLogKind] = useState("all");
@@ -508,6 +499,20 @@ function App() {
     setPage(key);
     main.current?.scrollTo(0, 0);
   }
+  function showTestMode() {
+    locateTestMode.current = true;
+    go("home");
+    requestAnimationFrame(focusTestMode);
+  }
+  function focusTestMode() {
+    const section = document.getElementById("booking-test-mode");
+    if (!locateTestMode.current || !section) return;
+    locateTestMode.current = false;
+    section.scrollIntoView({ block: "center", behavior: "instant" });
+    const toggle = section.querySelector("#test-mode-toggle");
+    (toggle && !toggle.disabled ? toggle : section).focus({ preventScroll: true });
+  }
+  useLayoutEffect(focusTestMode, [page]);
   async function send(action, extra) {
     // The isolated verifier publishes synthetic snapshots and uses call() directly.
     // Component effects must not replace those snapshots with backend responses.
@@ -614,6 +619,13 @@ function App() {
               <span>{name}</span>
             </button>
           ))}
+          {!browserMode && (
+            <button title="打开本地网页版" aria-label="打开本地网页版"
+              disabled={s.offline} onClick={() => send("web_open")}>
+              <Globe />
+              <span>打开网页版</span>
+            </button>
+          )}
         </nav>
         <button
           className="exit"
@@ -659,6 +671,7 @@ function App() {
             <ChevronRight size={14} />
           </button>
         </header>
+        <TestModeNotice s={s} onLocate={showTestMode} />
         {error && (
           <div role="alert">
             {error}

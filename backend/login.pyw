@@ -52,6 +52,7 @@ def tick():
     while not events.empty():
         kind, value = events.get()
         if kind == "done":
+            root.authenticated = True
             root.destroy()
             return
         if kind == "qr":
@@ -90,3 +91,4 @@ if __name__ == "__main__":
     start()
     tick()
     root.mainloop()
+    sys.exit(0 if getattr(root, "authenticated", False) else 1)

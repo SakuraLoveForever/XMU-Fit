@@ -17,13 +17,20 @@ from auth import load, save
 from platform_support import worker_command
 from booking import Booking, SafeError, RetryLater, Cancelled, Slot, notify, validate_hook
 from ocr_process import IsolatedSolver as CaptchaSolver
-from diagnostics import logger, register_secrets, configure_logging
+from diagnostics import logger, register_secrets, configure_logging, poll_interval_ms
 from log_window import LogWindow
 
 DEFAULT_TIME = "19:30-21:00"
 DEFAULT_POLL_SECONDS = 10
+DEFAULT_RECENT_ORDER_LIMIT = 5
 DEFAULT_MONITOR_START = "07:00"
 PRIORITY_LABELS = {"latest": "较晚优先", "earliest": "较早优先"}
+
+
+def parse_recent_order_limit(value):
+    if not isinstance(value, (int, str)) or not re.fullmatch(r"[1-9][0-9]{0,3}", str(value)) or int(value) > 1000:
+        raise SafeError("最近核对订单数请输入 1 至 1000 的整数")
+    return int(value)
 
 
 def parse_monitor_start(value):
@@ -88,6 +95,12 @@ class Selection:
                                                      for part in boundary.split(":")), default=None)
 
 
+def parse_test_minutes(value):
+    if type(value) is not int or not 1 <= value <= 1440:
+        raise SafeError("测试取消时间请输入 1 至 1440 的整数分钟")
+    return value
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -135,11 +148,16 @@ class App(tk.Tk):
         self.task_started = time.monotonic()
         self.task_mode = "monitor"
         self.last_poll_clock = None
+        self._last_poll_start = None
         self.last_validation_clock = None
         self.storage_load = lambda name: load(name)
         self.storage_save = lambda name,data: save(name,data)
         settings = load("settings")
         self.settings = settings if isinstance(settings, dict) else {}
+        try:
+            self.recent_order_limit = parse_recent_order_limit(self.settings.get("recent_order_limit", DEFAULT_RECENT_ORDER_LIMIT))
+        except SafeError:
+            self.recent_order_limit = DEFAULT_RECENT_ORDER_LIMIT
         try:
             start_time = parse_monitor_start(self.settings.get("monitor_start", DEFAULT_MONITOR_START))
         except SafeError:
@@ -149,12 +167,24 @@ class App(tk.Tk):
             self.poll_seconds = parse_poll_seconds(self.settings.get("poll_seconds", DEFAULT_POLL_SECONDS))
         except SafeError:
             self.poll_seconds = DEFAULT_POLL_SECONDS
+        self.test_mode = False
+        try:
+            self.test_minutes = parse_test_minutes(self.settings.get("test_minutes", 3))
+        except SafeError:
+            self.test_minutes = 3
+        self._run_test_minutes = None
+        self._test_processing = False
+        self._test_error = ""
+        self._test_timer = None
+        from booking_test_mode import BookingTestMode
+        self.test_cancellations = BookingTestMode(self.storage_load, self.storage_save)
         self.selection = Selection(self.settings.get("times"), self.settings.get("priority", "latest"))
         self._build()
         self.notice_busy = False
         self.notice_active = set()
         self.drain_timer=self.after(80, self._drain)
         self._session()
+        self._test_timer = self.after(1000, self.test_mode_tick)
         saved_notice = load("notification")
         try:
             records = saved_notice.get("queue", [saved_notice] if saved_notice.get("slot") else [])
@@ -436,6 +466,8 @@ class App(tk.Tk):
         except SafeError:
             seconds = self.poll_seconds
         settings = dict(self.settings)
+        settings["test_minutes"] = self.test_minutes
+        settings["recent_order_limit"] = self.recent_order_limit
         settings["monitor_start"] = parse_monitor_start(self.monitor_start_var.get())
         if hasattr(self, "features"):
             settings.update(self.features.settings())
@@ -444,30 +476,82 @@ class App(tk.Tk):
                           "priority": self.selected_priority(), "both_days": self.both_days.get()})
         save("settings", settings)
 
-    def login(self):
-        if self.busy or self.monitoring or self.login_process:
+    def login(self, official=False):
+        import os
+        identity = self.features.identity
+        if self.busy or self.monitoring or self.submitting or self.login_process or (identity and identity.busy):
             return
-        logger.info("打开学校扫码授权窗口")
         try:
-            self.login_process = subprocess.Popen(worker_command('login'))
+            if official:
+                exe = os.environ.get("FITNESS_DESKTOP_EXE")
+                if not exe:
+                    identity.open_official()
+                    return
+                self.login_process = subprocess.Popen([exe, "--official-login"], stdout=subprocess.PIPE,
+                                                      stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                self.login_process = subprocess.Popen(worker_command('login'), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except OSError:
-            self.status.set("无法打开登录窗口，请检查 Python 环境。")
+            self.status.set("无法打开登录窗口，请检查安装环境。")
             return
         self.controls()
-        self.status.set("请在登录窗口使用企业微信扫码授权")
-        self.login_timer=self.after(500, self.check_login)
+        prompt = "请在学校认证窗口完成登录" if official else "请在登录窗口使用企业微信扫码授权"
+        self.status.set(prompt)
+        if identity:identity.status.set(prompt)
+        if official:
+            process = self.login_process
+            self.background(lambda: self._official_session(process), self._finish_login)
+        else:
+            self.login_timer = self.after(500, self.check_login)
+
+    @staticmethod
+    def _official_session(process):
+        from urllib.parse import urlsplit
+        from cas_client import CasQrLoginClient
+        raw, _ = process.communicate()
+        if not raw and not process.returncode:return None
+        try:
+            url = raw.decode("ascii").strip()
+            target = urlsplit(url)
+            if (process.returncode or len(url) > 16384 or target.scheme != "https"
+                    or target.netloc != "xdty.xmu.edu.cn"
+                    or target.path != "/bdlp_h5_fitness_test/view/main/login/xdLogin.html"):
+                raise ValueError()
+            result = CasQrLoginClient()._finish_login(url)
+            params = result["auth_params"]
+            return dict(uid=params["uid"], sid=result["phpsessid"], auth_params=params)
+        except Exception:
+            # Never forward the callback URL or a request exception to logs.
+            raise SafeError("官方认证未完成，请重新登录。") from None
 
     def check_login(self):
         self.login_timer=None
         if self._closing or self.login_process is None:return
-        if self.login_process.poll() is None:
+        code = self.login_process.poll()
+        if code is None:
             self.login_timer=self.after(500, self.check_login)
             return
+        self._finish_login(load("session") if code == 0 else None, None)
+
+    def _finish_login(self, session, error):
         self.login_process = None
-        logger.info("学校扫码授权窗口已结束")
+        identity = self.features.identity
+        self.controls()
+        if not session or error:
+            self.status.set("认证未完成，请重试" if error else "登录窗口已关闭，未更新登录")
+            if identity:identity.status.set(identity.manager.snapshot().label)
+            return
+        try:
+            if identity:identity.manager.accept_session(session)
+            else:save("session", session)
+        except (ValueError, OSError):
+            self.status.set("无法保存登录结果，请重新认证")
+            if identity:identity.status.set(self.status.get())
+            return
         self._session()
         self.controls()
         if self.client:
+            if identity:identity.validate()
             if not self.features.resume_paused():self.refresh()
 
     def remember_selection(self):
@@ -482,7 +566,7 @@ class App(tk.Tk):
         def eligible():
             return (self.runtime and self.runtime.settings.get("auto_book_on_launch", True)
                     and not self._closing and self.client is client and self.generation == generation
-                    and not self.features.plan.enabled and not self.login_process
+                    and not self.features.plan.enabled and not self.test_mode and not self.login_process
                     and not self.monitoring and not self.submitting and not self.busy)
 
         def loaded(slots, error):
@@ -493,6 +577,9 @@ class App(tk.Tk):
             if not slots and self.badminton_mode() != "court" and not before_open:
                 return
             saved = self.storage_load("task_snapshot") or {}
+            if saved.get('mode') == 'test':
+                self.status.set("上次为测试预约，请确认模式后手动开始")
+                return
             if self.features.auto_resume.get() and saved.get("dates") and not saved.get("stopped"):
                 return  # Existing recovery tick owns this task, including deadline checks.
             owner = self.settings.get("selection_account") or saved.get("account")
@@ -515,7 +602,7 @@ class App(tk.Tk):
             if self.badminton_mode() != "court" and not any(self.task_times(day) for day in days):
                 self.status.set("未选择时段，未自动开始预约")
                 return
-            self.start()
+            self.start(context={"mode": "launch"})
 
         if self.client is client and self.generation == generation:
             self.refresh(loaded if eligible() else None)
@@ -712,9 +799,18 @@ class App(tk.Tk):
             return
         if self.busy or self.monitoring or self.submitting or self.login_process:
             return
+        manual = context is None
+        if context is not None and self.test_mode:
+            self.status.set("测试模式已开启，请手动开始本次测试预约")
+            return
         context=context or {}
+        if self.test_cancellations.has_pending(self.test_account()):
+            test_status = self.test_cancellations.snapshot(self.test_account()).get('status')
+            self.status.set(test_status if isinstance(test_status,str) and test_status else "测试订单正在等待取消或核对，请稍后开始")
+            return
+        self._run_test_minutes = self.test_minutes if manual and self.test_mode else None
         self.run_deadline=context.get("deadline")
-        self.task_mode=context.get("mode","monitor")
+        self.task_mode="test" if self._run_test_minutes is not None else context.get("mode","monitor")
         self.last_poll_clock=None
         self.last_validation_clock=None
         self._preflight_armed_day=None
@@ -737,7 +833,10 @@ class App(tk.Tk):
         register_secrets(self.hook.get().strip(), self.secret.get().strip())
         self.selection.priority = self.selected_priority()
         logger.info("开始自动预约 date=%s times=%s interval_seconds=%s priority=%s", self.date.get(), sorted(self.selection.times), seconds, self.selection.priority)
+        reuse_plan_preflight = (self.task_mode == "scheduled"
+                                and self.features.take_plan_preflight(self.client, self.run_deadline))
         self.monitoring = True
+        self.features.pause_order_display()
         self.generation += 1
         self.target_date = self.date.get()
         today = calendar_date.today()
@@ -786,7 +885,8 @@ class App(tk.Tk):
         def initialize():
             if type(client) is Booking:
                 client.observer=self.features.observer_for(client)
-                self.features.validate_client(client, progress=progress)
+                if not reuse_plan_preflight:
+                    self.features.validate_client(client, progress=progress)
             if cancelled.is_set():
                 raise Cancelled("已停止启动检查")
             if self.solver is None and self._model_cache is None:
@@ -837,21 +937,22 @@ class App(tk.Tk):
     def stop(self, manual=True, pause_plan=True):
         self._queued_request = None
         self.queued_action = ""
+        was_monitoring = self.monitoring
+        self.cancel_event.set()
         self.draining = bool(self.busy and not self.submitting and
                              (self.draining or self.monitoring or self.initializing))
+        self.initializing = False
+        self.monitoring = False
+        self.generation += 1
         if hasattr(self,"features") and manual:
             self.features.paused_run=None
-            if self.monitoring:self.features.event("task_stopped","任务手动停止")
+            if was_monitoring:self.features.event("task_stopped","任务手动停止")
             if pause_plan and self.features.plan.enabled:
                 self.features.plan.enabled=False
                 self.features.plan_status.set('计划已手动暂停，请重新启用后继续')
                 try:self.persist()
                 except Exception:self.status.set('计划暂停状态无法保存，请检查本地数据目录')
         logger.info("停止自动预约 in_flight=%s", self.submitting)
-        self.cancel_event.set()
-        self.initializing = False
-        self.monitoring = False
-        self.generation += 1
         if hasattr(self,"features") and self.target_dates:
             try:self.features.snapshot(stopped=manual)
             except Exception:self.status.set("任务停止状态无法保存，请检查数据目录")
@@ -931,7 +1032,16 @@ class App(tk.Tk):
             if resume_check and type(client) is Booking:
                 self.features.validate_client(client, progress=progress)
             progress("")
-            return client.query()
+            started = time.monotonic()
+            scope = (generation, getattr(client, "STADIUM", None), getattr(client, "VENUE", None))
+            prior = self._last_poll_start
+            self._last_poll_start = (scope, started)
+            interval = (started - prior[1]) * 1000 if prior and prior[0] == scope else None
+            token = poll_interval_ms.set(interval)
+            try:
+                return client.query()
+            finally:
+                poll_interval_ms.reset(token)
         if not self.work(query, done):
             self.timer=self.after(300,self.poll)
 
@@ -997,9 +1107,11 @@ class App(tk.Tk):
             if day in self.completed_dates or day in self.attempted_dates or day in self.features.stopped:
                 continue
             try:
+                sport_states = {}
                 state = self.client.day_state(day) if isinstance(self.client, Booking) else None
                 if not state and self.daily_limit():
-                    state = bool(self.client.sport_locks(day))
+                    sport_states = self.client.sport_locks(day)
+                    state = bool(sport_states)
             except Exception as exc:
                 self.failed(exc)
                 if self.pending:
@@ -1007,7 +1119,10 @@ class App(tk.Tk):
                 return
             if state:
                 self.completed_dates.add(day)
-                logger.info("跳过已有成功或结果未知记录 date=%s", day)
+                reason = ('、'.join(f"{tm}（{'结果待核对' if value == 'unknown' else '有效预约'}）" for tm,value in sport_states.items()) if sport_states else '本地提交结果待核对' if state == 'unknown' else '本地已有成功预约')
+                court = getattr(self.client, 'court', None)
+                sport = court.get('project_name', '当前运动') if isinstance(court, dict) else '当前运动'
+                logger.info("跳过已有预约 date=%s sport=%s reason=%s", day, sport, reason)
                 continue
             selected = {} if self.features.shared_times.get() else self.features.day_times.get(day, {})
             times = self.task_times(day)
@@ -1096,6 +1211,7 @@ class App(tk.Tk):
         if self.busy:
             self.defer_poll(generation)
             return
+        self.features.pause_order_display()
         logger.info("发现目标名额 date=%s time=%s priority=%s", slot.date, slot.time, self.selection.priority)
         self.submitting = True
         token=object()
@@ -1103,6 +1219,8 @@ class App(tk.Tk):
         self.controls(render_slots=False)
         self.status.set(f"发现名额 · {slot.date} {slot.time}，正在自动识别验证码并预约")
         booking_client=self.client
+        test_minutes=self._run_test_minutes
+        test_token=None
         from policies import SubmissionGuard
         cancel = SubmissionGuard(self.cancel_event, slot, self.features.stopped, self.features.policy, day_versions=self.features.day_versions) if type(self.client) is Booking else self.cancel_event
         if type(self.client) is Booking and self.task_mode != "scheduled":
@@ -1141,6 +1259,20 @@ class App(tk.Tk):
                 if self.pending:
                     self.send_notices()
                 return
+            # The run's explicit consent survives a stop while submission is in flight.
+            if test_minutes is not None and type(booking_client) is Booking:
+                self.stop(manual=False, pause_plan=False)
+                try:
+                    self.features.snapshot(stopped=True)
+                except Exception:
+                    logger.warning("测试任务停止状态保存失败，仍继续登记本次取消")
+                try:
+                    self.test_cancellations.register(booking_client, slot, test_minutes, token=test_token)
+                    self.status.set(f"测试预约成功，将在 {test_minutes} 分钟后取消，请保持程序运行")
+                except Exception:
+                    logger.exception("测试订单取消计划保存失败")
+                    self._test_error = "测试预约成功，但取消计划保存失败，请立即在官方记录核对并取消"
+                    self.status.set(self._test_error)
             # 即使停止期间已发送的订单成功返回，仍必须记录并发送成功通知。
             if getattr(booking_client,"multi",False) is True:
                 self.slot_locks.setdefault(slot.date,{})[slot.time]="success"
@@ -1175,7 +1307,13 @@ class App(tk.Tk):
                 self.advance(generation)
             else:
                 self.send_notices()
-        accepted=self.work(lambda: booking_client.auto_book(slot, self.solver, cancel), done)
+        def perform():
+            nonlocal test_token
+            if test_minutes is not None and type(booking_client) is Booking:
+                test_token=self.test_cancellations.prepare(booking_client, slot, test_minutes, cancel_event=cancel)
+                self._cancelled_test_submission(cancel)
+            return booking_client.auto_book(slot, self.solver, cancel)
+        accepted=self.work(perform, done)
         if not accepted and self._submission_token is token:
             self._submission_token=None
             self.submitting=False
@@ -1183,6 +1321,88 @@ class App(tk.Tk):
             self._tried_slots.discard((slot.date,slot.time))
             self.controls(render_slots=False)
             self.defer_poll(generation)
+
+    def test_account(self):
+        account = getattr(self.client, "account", "")
+        return account if isinstance(account, str) else ""
+
+    @staticmethod
+    def _cancelled_test_submission(cancel):
+        if cancel.is_set():
+            raise Cancelled("测试预约已停止，未提交")
+
+    def set_test_mode(self, enabled, minutes):
+        if type(enabled) is not bool:
+            raise SafeError("测试模式开关格式错误")
+        minutes = parse_test_minutes(minutes)
+        if self.busy or self.monitoring or self.submitting or self.login_process or self._test_processing or self.draining:
+            raise SafeError("请先停止任务并等待当前操作结束后修改测试模式")
+        self.test_mode, self.test_minutes = enabled, minutes
+        self.persist()
+
+    def test_mode_tick(self):
+        self._test_timer = None
+        if self._closing:
+            return
+        client = self.client
+        if (type(client) is Booking and not self.busy and not self.submitting
+                and not self.login_process and not self._test_processing
+                and self.test_cancellations.next_action(client.account)):
+            self._test_processing = True
+            self.submitting = True
+            self.controls(render_slots=False)
+            self.status.set("正在核对测试预约，确认到期后自动取消…")
+            def checked(result, error):
+                self._test_processing = False
+                self.submitting = False
+                if self.client is client:
+                    state = self.test_cancellations.snapshot(client.account)
+                    message = "测试预约处理失败，请查看日志并刷新官方记录核对" if error else result.get('status','') if isinstance(result,dict) else ''
+                    self._test_error = message if error or isinstance(result,dict) and result.get('cleanup_error') else ''
+                    self.status.set(message or state['status'] or "测试预约处理完成，可以重新开始")
+                    if isinstance(result,dict):
+                        from dataclasses import replace
+                        for entry in result.get('confirmed_cancellations',[]):
+                            if entry.get('local_released'):
+                                self.completed_dates.discard(entry['date'])
+                                if (str(client.STADIUM),str(client.VENUE)) == (entry['stadium_id'],entry['venue_id']):
+                                    self.slot_locks.get(entry['date'],{}).pop(entry['time'],None)
+                            orders = self.features.orders
+                            def cancelled(row):
+                                return replace(row,state='cancelled',status_text='已取消') if row.order_id == entry['order_id'] and (not row.date or row.date==entry['date']) and (not row.time or row.time==entry['time']) else row
+                            orders._official = tuple(cancelled(r) for r in orders._official)
+                            orders._receipts = tuple(r for r in orders._receipts if not (r.date==entry['date'] and r.time==entry['time'] and r.stadium_id==entry['stadium_id'] and r.venue_id==entry['venue_id'] and r.area_id==entry['area_id']))
+                            orders.records = orders._receipts + orders._official
+                            orders.render()
+                self.controls(render_slots=False)
+            def process():
+                result=self.test_cancellations.process_due(client)
+                if isinstance(result,dict):
+                    for entry in result.get('confirmed_cancellations',[]):
+                        message = "学校已确认取消，正在核对当前订单与本地防重…"
+                        self.test_cancellations.phase(client.account,message)
+                        try:
+                            client.release_test_order(entry,recent_order_limit=getattr(self, 'recent_order_limit', 5))
+                            entry['local_released'] = True
+                            result['status'] = "测试预约已取消，防重已清理，可以重新开始"
+                        except Exception:
+                            logger.exception("测试订单已取消，本地防重待核对")
+                            result.update(cleanup_error=True,status="学校已确认取消，本地防重待核对，请刷新官方记录后再开始")
+                        finally:
+                            self.test_cancellations.phase(client.account,'')
+                return result
+            try:
+                queued = self.work(process, checked)
+            except Exception as error:
+                checked(None,error)
+            else:
+                if queued is False:
+                    checked(dict(status="当前任务繁忙，本次测试核对尚未开始"),None)
+        elif self._test_processing and client:
+            state = self.test_cancellations.snapshot(client.account)
+            if state.get('status'):
+                self.status.set(state['status'])
+        self._test_timer = self.after(1000, self.test_mode_tick)
 
     def retry_notice(self):
         """用户主动重发当前待发项，重新开始其有限重试。"""
@@ -1300,9 +1520,16 @@ class App(tk.Tk):
         if self.submitting:
             messagebox.showinfo("预约提交中", "请等待预约接口返回结果后再关闭。", parent=self)
             return
+        pending_test = self.test_cancellations.has_pending(self.test_account())
+        if pending_test and not (self.runtime and self.runtime.settings.get("close_to_tray")):
+            if not messagebox.askyesno("测试订单尚待取消", "退出后自动取消将暂停。重新打开本软件并登录原账号后继续核对。确定退出？", parent=self, default="no"):
+                return
         if self.runtime and not self.runtime.request_close():
             return
         self._closing=True
+        if self._test_timer:
+            self.after_cancel(self._test_timer)
+            self._test_timer=None
         if self.drain_timer:
             self.after_cancel(self.drain_timer);self.drain_timer=None
         reminder_session=self.features._reminder_session

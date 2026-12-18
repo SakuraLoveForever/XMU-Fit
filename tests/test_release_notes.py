@@ -1,4 +1,5 @@
 """Release publishing requires authored, version-specific changes before creation."""
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -51,7 +52,7 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertNotIn("增加 Mac 网页版启动器", body)
         self.assertIn("compare/v1.1.1...v1.1.2", body)
         self.assertIn("## 下载与安装", body)
-        self.assertIn("setup.ps1", body)
+        self.assertIn("Fitness.exe", body)
         self.assertIn("blob/v1.1.2/backend/macos/README.md", body)
         self.assertIn("未执行真实预约", body)
 
@@ -88,7 +89,7 @@ class ReleaseNotesTests(unittest.TestCase):
                 patch.object(release, "output", return_value="verified-sha"), \
                 patch.object(release.subprocess, "run") as run:
             release.publish("1.1.2")
-        assets.assert_called_once_with(Path("packages"))
+        assets.assert_called_once_with(Path("packages"), "1.1.2")
         args = run.call_args.args[0]
         self.assertEqual(args[:4], ["gh", "release", "create", "v1.1.2"])
         self.assertEqual(args[4:8], files)
@@ -111,8 +112,47 @@ class ReleaseNotesTests(unittest.TestCase):
 
     def test_version_planning_does_not_require_next_release_notes(self):
         self.changelog.unlink()
-        self.assertEqual(release.plan("1.1.0", ["v1.1.2"], []), ("1.1.3", True))
-        self.assertEqual(release.plan("1.1.0", ["v1.1.2"], ["v1.1.2"]), ("1.1.2", False))
+        self.assertEqual(release.plan("1.1.3", ["v1.1.2"], []), ("1.1.3", True))
+        self.assertEqual(release.plan("1.1.2", ["v1.1.2"], []), ("1.1.2", False))
+        self.assertEqual(release.plan("1.1.0", ["v1.1.2"], ["v1.1.2"]), ("1.1.0", False))
+
+    def test_stamp_uses_version_file_and_preserves_native_format(self):
+        root = Path(self.folder.name)
+        version = root / "VERSION"
+        config = root / "tauri.conf.json"
+        manifest = root / "Cargo.toml"
+        lock = root / "Cargo.lock"
+        config.write_bytes(b'{"version": "1.0.0"}\r\n')
+        manifest.write_bytes(b'[package]\r\nversion = "1.0.0"\r\n')
+        lock.write_bytes(b'name = "fitness"\nversion = "1.0.0"\n')
+        with patch.multiple(release, TAURI=root, CONFIG=config, VERSION=version):
+            for invalid in ("v2.3.4", "2.3.4-beta", "2.03.4", "2.3.4\n2.3.5"):
+                version.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    release.read_version()
+            version.write_text("2.3.4\n", encoding="utf-8")
+            for _ in range(2):
+                release.stamp(release.read_version())
+        self.assertEqual(config.read_bytes(), b'{"version": "2.3.4"}\r\n')
+        self.assertEqual(manifest.read_bytes(), b'[package]\r\nversion = "2.3.4"\r\n')
+        self.assertEqual(lock.read_bytes(), b'name = "fitness"\nversion = "2.3.4"\n')
+
+    def test_assets_require_both_checked_versioned_packages(self):
+        folder = Path(self.folder.name)
+        expected = []
+        for platform in ("Windows-x64.zip", "macOS-arm64.dmg"):
+            package = folder / ("XMU-Fit-v1.1.2-" + platform)
+            data = platform.encode("ascii")
+            package.write_bytes(data)
+            check = package.with_suffix(".sha256")
+            check.write_text(hashlib.sha256(data).hexdigest() + "  " + package.name + "\n")
+            expected.extend((package, check))
+        self.assertEqual(release.assets(folder, "1.1.2"), expected)
+        with self.assertRaises(FileNotFoundError):
+            release.assets(folder, "1.1.3")
+        expected[-2].write_bytes(b"corrupt")
+        with self.assertRaises(ValueError):
+            release.assets(folder, "1.1.2")
 
     def test_notes_preview_uses_no_packages_or_network(self):
         result = subprocess.run([sys.executable, str(ROOT / ".github" / "release.py"), "notes", "1.1.2"],

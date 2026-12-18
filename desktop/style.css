@@ -384,6 +384,9 @@ main {
   font-size: 15px;
   white-space: pre;
 }
+.dayhead { flex-wrap: wrap; }
+.dayhead .column-toggle { white-space: nowrap; }
+.dayhead button,
 .dayhead select,
 .dayfoot button {
   font-size: 12px;
@@ -732,3 +735,35 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 textarea, select { scrollbar-color: #555c71 var(--inset); }
 
 
+
+/* Real test orders remain visible across all pages. */
+.test-mode-notice {
+  flex-shrink: 0; display: flex; gap: 12px; text-align: left; justify-content: flex-start;
+  margin: 0 var(--pad) 10px; padding: 12px 16px; border-color: #a97e37;
+  background: #33291a; color: #ffe0a2; border-radius: 12px;
+}
+.test-mode-notice > span:first-of-type { flex: 1; min-width: 0; }
+.test-mode-notice strong, .test-mode-notice > span > span { display: block; overflow-wrap: anywhere; }
+.test-mode-notice > span > span { font-size: 12px; font-weight: 400; }
+.test-mode-locate { display: inline-flex; gap: 5px; align-items: center; flex-shrink: 0; }
+.booking-test-mode {
+  margin: 14px 0; padding: 16px; border: 1px solid var(--line); background: var(--panel);
+  border-radius: 12px; scroll-margin-block: 20px;
+}
+.booking-test-mode.enabled { border-color: #a97e37; }
+.test-mode-heading, .test-mode-toggle, .booking-test-mode form, .booking-test-mode form label {
+  display: flex; align-items: center; gap: 8px;
+}
+.test-mode-heading { flex-wrap: wrap; gap: 12px; }
+.test-mode-heading > div { flex: 1; min-width: 170px; }
+.test-mode-heading h3 { font-size: 14px; }
+.booking-test-mode p { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.test-mode-toggle { font-size: 13px; }
+.booking-test-mode input[type="checkbox"] { width: 17px; height: 17px; }
+.booking-test-mode form { flex-wrap: wrap; margin-block: 14px; font-size: 13px; }
+.booking-test-mode input[type="number"] { width: 86px; }
+.booking-test-mode .test-mode-status { color: #ffe0a2; margin-top: 9px; }
+@media (max-width: 720px) {
+  .test-mode-notice { gap: 8px; padding: 10px 12px; }
+  .test-mode-locate { font-size: 12px; }
+}

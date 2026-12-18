@@ -59,6 +59,7 @@ def verify():
                     {'Content-Type':'application/json','Origin':url.rstrip('/'),'X-Fitness-Client':'browser'})
                 with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=8) as res:
                     return json.load(res)
+            assert '仅适用于桌面版' in action(action='web_open')['error']
             assert action(action='refresh')['offline']
             assert action(action='selection',poll_seconds=7)['poll_seconds']==7
             p.stdin.write('{"action":"snapshot"}\n')

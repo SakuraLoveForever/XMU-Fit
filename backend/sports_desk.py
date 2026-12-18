@@ -1,6 +1,7 @@
 """Desktop sports selections and account-bound, confirmed cancellation."""
 from dataclasses import replace
 from copy import deepcopy
+from diagnostics import logger
 from booking import badminton_mode, is_badminton
 from datetime import date, timedelta
 import hashlib
@@ -42,8 +43,10 @@ class SportsDesk:
     def catalog(self, action, request):
         self.sync()
         a, client, d = self.app, self.client, self.directory
-        if not client or a.features.plan.enabled:
-            raise ValueError("请先登录并暂停当前计划")
+        if not client:
+            raise ValueError("请先登录后选择场馆")
+        if a.monitoring or a.busy or a.submitting or a.login_process or a.draining:
+            raise ValueError("请先停止任务并等待当前操作完成")
         if d.get("loading"):
             raise ValueError("请等待目录返回")
         api = Catalog(client.api)
@@ -106,7 +109,7 @@ class SportsDesk:
     def _apply(self, court, preset=None):
         a, client = self.app, self.client
         f = a.features
-        a.stop(manual=True)
+        a.stop(manual=True, pause_plan=False)
         client.use_court(court)
         a.settings["court"]=dict(client.court)
         a.settings["selection_account"]=client.account
@@ -161,9 +164,9 @@ class SportsDesk:
         f = a.features
         if type(index) is not int or index not in range(3):
             raise ValueError("请选择配置 1 至 3")
-        if (not client or f.plan.enabled or a.monitoring or a.busy or a.submitting or
+        if (not client or a.monitoring or a.busy or a.submitting or
                 a.login_process or a.draining or self.directory.get("loading")):
-            raise ValueError("请先登录、停止任务并暂停计划，等待当前操作完成")
+            raise ValueError("请先登录、停止任务并等待当前操作完成")
         key=str(index)
         if action=="preset_load":
             item=self._saved().get(key)
@@ -242,8 +245,10 @@ class SportsDesk:
             if a.client is not client:
                 return
             if error or not ok:
+                logger.warning("官方订单取消待核对 date=%s time=%s", row.date, row.time)
                 self.cancel_message=str(error) if isinstance(error,CatalogError) else "取消结果待核对，请刷新官方记录，勿重复操作"
             else:
+                logger.info("官方订单已确认取消 date=%s time=%s", row.date, row.time)
                 self.cancel_message="学校已确认取消，正在同步官方记录"
                 orders.records=tuple(replace(r,state="cancelled",status_text="已取消") if r==row else r for r in orders.records)
                 orders.render()

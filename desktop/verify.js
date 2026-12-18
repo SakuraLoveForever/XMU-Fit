@@ -110,7 +110,7 @@ function measure(name) {
 }
 async function verifyLogs(state, update, setFollow, setLogKind) {
   const toggle = document.querySelector(".log-follow input");
-  const output = document.querySelector(".logs textarea");
+  const output = document.querySelector(".logs .log-table");
   if (!toggle?.checked || !output) throw Error("log follow default");
   const checks = [];
   const viewport = [];
@@ -132,9 +132,9 @@ async function verifyLogs(state, update, setFollow, setLogKind) {
     const records = Array.from({length: 101}, (_, i) => kind + " " + i);
     async function publish(start, end) {
       const value = records.slice(start, end).join("\n");
-      update({...state, logs: {...state.logs, [kind]: value}});
+      update({...state, log_rows: undefined, logs: {...state.logs, [kind]: value}});
       await delay(60);
-      if (output.value !== value) throw Error("log order " + kind);
+      if (Array.from(output.querySelectorAll("details")).map(row=>row.dataset.raw).join("\n") !== value) throw Error("log order " + kind);
       fits("idle", kind);
     }
     function atBottom() {
@@ -164,10 +164,10 @@ async function verifyLogs(state, update, setFollow, setLogKind) {
       setLogKind(kind);
       const text = Array.from({length:100}, (_, i) => stage + " " + kind + " " + i).join("\n");
       update({...state, monitoring: stage === "monitoring", submitting: stage === "submitting",
-        logs: {...state.logs, [kind]:text}});
+        log_rows: undefined, logs: {...state.logs, [kind]:text}});
       await delay(60);
       fits(stage, kind);
-      if (output.value !== text || !toggle.checked ||
+      if (Array.from(output.querySelectorAll("details")).map(row=>row.dataset.raw).join("\n") !== text || !toggle.checked ||
           Math.abs(output.scrollHeight - output.scrollTop - output.clientHeight) > 1)
         throw Error("visible latest log " + stage + " " + kind);
     }
@@ -433,12 +433,22 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
             }
           }
           for(const phase of [{monitoring:true},{submitting:true},{busy:true},{draining:true},
-            {login_pending:true},{plan:{...state.plan,enabled:true}}]){
+            {login_pending:true}]){
             update({...state,...phase});
             await delay(55);
             if(!document.querySelector(".daily-limit input:disabled"))
               throw Error("daily limit locked "+Object.keys(phase)[0]);
           }
+          update({...state,plan:{...state.plan,enabled:true}});
+          await delay(55);
+          if(document.querySelector(".daily-limit input").disabled)
+            throw Error("idle plan blocked daily limit");
+          document.querySelector(".sports-picker").open=true;
+          await delay(55);
+          if(document.querySelector(".sports-preset-save").disabled ||
+              !document.querySelector(".sports-body").textContent.includes("计划执行时使用当前场馆和预约设置"))
+            throw Error("idle plan blocked preset or missing plan context");
+          document.querySelector(".sports-picker").open=false;
           for(const mode of ["draining","start","refresh","submitting"]) {
             const queued_action=["start","refresh"].includes(mode)?mode:"";
             update({...state,busy:true,draining:mode!=="submitting",queued_action,

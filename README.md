@@ -4,7 +4,7 @@
 
 <br><br>
 
-[![Windows](https://img.shields.io/badge/Windows-x64-6354D7?style=flat-square)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-Windows-x64.zip)
+[![Windows](https://img.shields.io/badge/Windows-x64-6354D7?style=flat-square)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-Apple_Silicon-212338?style=flat-square)](backend/macos/README.md)
 [![Desktop](https://img.shields.io/badge/Desktop-Tauri%202-212338?style=flat-square)](desktop/src-tauri)
 [![UI](https://img.shields.io/badge/UI-React%2019-212338?style=flat-square)](desktop)
@@ -12,10 +12,10 @@
 
 **把今天和明天想去的场次，排进一张时间表。**
 
-[![下载 Windows 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E7%89%88-x64-6354D7?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-Windows-x64.zip)
-[![下载 Mac 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-Apple_Silicon-212338?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest/download/XMU-Fit-macOS-arm64.dmg)
+[![下载 Windows 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E7%89%88-x64-6354D7?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
+[![下载 Mac 版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Mac_%E7%89%88-Apple_Silicon-212338?style=for-the-badge)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
 
-[全部版本与校验文件](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 安装说明](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)
+[全部版本与校验文件](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)　·　[Mac 安装说明](backend/macos/README.md)　·　[第一次使用](#第一次使用)　·　[看看界面](#界面预览)　·　[反馈问题](https://github.com/SakuraLoveForever/XMU-Fit/issues)　·　[English](#quick-start)
 
 </div>
 
@@ -26,41 +26,33 @@ XMU Fit 是面向厦门大学翔安、思明校区的非官方个人项目。你
 
 ## 第一次使用
 
-**Mac 用户**请把 DMG 中的 **XMU Fit** 和 **XMU Fit 网页版** 一起拖入「应用程序」。双击前者打开桌面窗口，双击后者打开默认浏览器。也可以从顶部 FIT 菜单选择「打开网页版」。详见 [Apple Silicon 安装与测试](backend/macos/README.md)。下面的解压和 Python 安装流程仅适用于 Windows。
+### 1　按系统选择安装包
 
-### 1　下载并解压
+打开 [最新发行版](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)，在 Assets 中选择与电脑匹配的文件，不要下载 Source code。下表以 v1.1.3 为例。
 
-在 [Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest) 下载 **XMU-Fit-Windows-x64.zip**，解压到有写入权限的文件夹。例如 `D:\Apps\XMU-Fit`。请保留完整目录，单独复制 EXE 无法运行。
-
-推荐使用 Windows 10 / 11 x64，安装 [Python 3.14 x64](https://www.python.org/downloads/windows/) 并确保终端可以运行 `python`。桌面窗口需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
-
-### 2　安装本机依赖
-
-在解压后的项目目录打开 PowerShell，首次使用运行一次。
-
-```powershell
-python --version
-.\setup.ps1
-```
-
-脚本会创建项目专用的 `.venv` 并安装 [Python 依赖](requirements.txt)。若本机策略不允许运行脚本，也可直接执行以下命令。
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-### 3　任选一个入口
-
-| 想怎么用 | 双击打开 | 关闭后 |
+| 系统 | 安装包 | 如何启动 |
 | --- | --- | --- |
-| Windows 桌面 | `启动翔安健身房-新版.cmd` | 按设置退出或驻留托盘，两个校区都从这里进 |
-| 本地浏览器 | `启动本地网页版.cmd` | 关掉标签页后，预约仍在后台运行 |
+| Windows 10 / 11 x64 | `XMU-Fit-v1.1.3-Windows-x64.zip` | 完整解压后双击 `Fitness.exe`，保留同目录的 `runtime/`。内置 Python，无需安装依赖或执行脚本。桌面窗口需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。 |
+| macOS 15+，Apple Silicon | `XMU-Fit-v1.1.3-macOS-arm64.dmg` | 打开镜像，按 [Mac 安装说明](backend/macos/README.md) 将应用拖入「应用程序」，再启动 **XMU Fit**。 |
 
-打开「系统设置 → 账号与系统」，本人完成学校扫码授权，再验证登录。到「通知渠道」配置飞书或关闭不使用的渠道，然后回预约大厅选择场馆。
+### 2　登录并选择场次
+
+打开「系统设置 → 账号与系统」，使用企业微信扫码或在助手打开的学校认证窗口登录。认证成功后，助手会自动验证登录状态并刷新场次；如有需要仍可点击「验证登录」。在其他浏览器窗口登录不会同步凭据。
+
+到「通知渠道」配置飞书或关闭不使用的渠道，再回预约大厅选择场馆。今天和明天各有一个「全选」按钮，再点「全不选」只清空该列。若之前两天共用时段，操作单列将切换为独立选择，另一列保持不变。
+
+### 3　使用本地网页版（可选）
+
+启动桌面应用后，在侧栏、Windows 托盘或 Mac 顶部 FIT 菜单中选择「打开网页版」。浏览器和桌面共用登录状态、设置和后台任务。关闭浏览器标签页不会停止预约。
 
 > [!WARNING]
-> **启动时自动开始预约默认开启。** 已保存会话和选择后，再次启动可能自动提交预约。只想查看场次时，请先在「系统设置 → Windows 后台运行」关闭并保存。要结束两个入口的后台，请使用「退出程序」或托盘的「退出」。
+> **启动时自动开始预约默认开启。** 已保存会话和选择后，再次启动可能自动提交预约。只想查看场次时，请先在「系统设置」的后台运行选项中关闭并保存。要停止后台并退出应用，请选择「退出程序」，也可从托盘或菜单栏退出。
+
+### 检查更新
+
+在「系统设置 → 账号与系统」手动检查 GitHub 上的最新发行版。确认下载后由浏览器打开链接，不会静默安装。请等预约提交、测试订单取消等任务完成并彻底退出旧版，再解压到新目录或替换 Mac 应用。
+
+**Windows 换目录后**，如果之前启用了「登录 Windows 后启动」，请从新目录启动应用，在「账号与系统」取消勾选并保存后台选项，再勾选并保存。这样下次登录才会打开新版。
 
 ## 运动与场馆快捷配置
 
@@ -76,6 +68,7 @@ python -m venv .venv
 - **每日开始预约** 默认为北京时间 07:00。在预约首页修改时间并点「保存时间」。提前启动后，程序会在开始前约一分钟检查登录、核对官方订单并准备验证码模型。到点且检查通过后开始轮询。错过预检则先核对再查场次。跨午夜持续监控会在新的一天重新等待。一次和每周计划仍使用计划内的时间。
 - **查询间隔** 控制一轮场次查询结束到下一轮的等待时间。登录、分页核对订单、验证码和提交前的场次复查会单独请求。日志里 `elapsed_ms` 是单次 HTTP 请求总耗时，`headers_ms` 是等到响应头的耗时，`after_headers_ms` 包括读取正文等后续处理。
 - **每天约到一场后停止** 默认勾选，四个运动分别保存。今天成功只停今天，明天继续。取消勾选可能产生多笔订单，尤其要留意羽毛球「指定场地，任意时段」。
+- **预约测试模式** 每次启动默认关闭，适用于各运动的手动测试。在预约大厅勾选后，点击任一页面顶部的提醒可以返回设置。默认成功后 3 分钟自动取消，等待时间可设为 1–1440 分钟。开启测试期间自动计划暂停，请手动开始预约。
 - **三个快捷配置位** 保存已应用的运动、场馆、预约范围、日期选择、时段和查询间隔。加载时按今天或明天重新计算日期，只刷新场次。每日开关跟随运动。
 - **按计划运行** 支持一次定时和每周重复。点选星期、用日历指定例外日期，先预览未来七天再启用。按北京时间执行，电脑和程序需要保持运行。
 
@@ -93,11 +86,25 @@ python -m venv .venv
 
 [![核对有效预约和取消入口](docs/images/orders.png)](docs/images/orders.png)
 
+## 运行日志
+
+所有运动项目共用一张日志表。通过「全部」「预约成功」「异常」切换记录，再按模块、业务状态或关键词筛选。点击事件查看脱敏原文，关闭自动滚动可停留在当前阅读位置。
+
+HTTP 列表示网络请求结果。即使 HTTP 为 200，场次仍可能无余量，预约也可能被拒绝。请以业务状态列和官方订单为准。「耗时」表示当前操作用时，「间隔」表示同一场馆连续两轮自动查询的发起时间差。没有记录的数据用「—」表示。
+
+批量同步订单时，正常的列表和详情请求合并为一条摘要，显示订单数、复用的历史订单数、实际查询详情的次数和总耗时。请求失败和限流仍单独记录。
+
 ## 订单、通知与隐私
+
+**测试模式也会生成真实订单，受学校的取消期限和次数限制。** 请预留足够时间。首笔成功后本轮测试停止抢场，程序会核对这次新增的免费预约，到期后尝试取消。停止监控或关闭测试模式不会撤销已登记的取消任务。请保持电脑唤醒、程序运行和账号登录。退出期间无法按时取消，重启后需使用原账号继续核对。若无法唯一确认订单或学校没有确认取消，请及时在官方小程序查看和处理。
 
 进入「我的预约」时，程序先显示当前账号上次完整查询保存的历史记录，再从学校读取订单列表。已结束、已取消和学校明确标记为「未核销」的历史订单只在首次读取或列表信息变化时补查详情。有效预约及其他待核对订单会实时检查。历史记录按账号加密保存在本机，重启程序也能复用。
 
-如需重新核对全部详情，点击「刷新官方记录」。用于展示的缓存不能解除预约防重。
+在预约大厅设置「最近核对订单数」并点击「保存数量」，默认 5 笔，可设为 1 至 1000。同步「我的预约」和测试取消后，程序按学校列表顺序核对近期详情。较早的历史订单优先显示缓存或列表信息。程序仍会读取所有列表页，额外检查有效预约、待核对订单和取消目标，因此实际请求数可能超过设置值。
+
+测试预约取消后，程序会核对本次提交、官方取消结果和可能冲突的订单。遇到其他需要解除防重的记录或无法识别的待确认提交，手动刷新可能需要核对完整历史。缓存不能用于解除防重。
+
+自动监控、提交或计划预检期间，「我的预约」优先显示已有记录和本地回执，暂停后台补查。已发出的请求可以收尾，过期的显示结果不会用于解除防重。预约流程自身仍会核对登录状态和官方订单。
 
 | 你看到的状态 | 建议操作 |
 | --- | --- |
@@ -108,14 +115,14 @@ python -m venv .venv
 
 飞书机器人、PushPlus 微信通知和 Windows 通知可单独开关。应用会连接学校服务，启用外部通知后还会向相应服务发送消息。验证码识别在本机完成。
 
-会话及通知密钥由 Windows DPAPI 保护。订单防重、统计、提醒和日志位于 `%LOCALAPPDATA%\Fitness`。本地网页版按需监听 `127.0.0.1` 随机端口，仅供可信个人电脑使用，请勿转发到公网。**提交 Issue 前请遮盖姓名、学号、二维码、订单号和凭据，不要上传数据目录或完整日志。**
+Windows 使用 DPAPI 保护会话及通知密钥，Mac 使用系统钥匙串。Windows 的订单防重、统计、提醒和日志位于 `%LOCALAPPDATA%\Fitness`。本地网页版按需监听 `127.0.0.1` 随机端口，仅供可信个人电脑使用，请勿转发到公网。**提交 Issue 前请遮盖姓名、学号、二维码、订单号和凭据，不要上传数据目录或完整日志。**
 
 <details>
 <summary><strong>常见问题</strong></summary>
 
 **为什么显示已登录，却看不到想要的场地？**
 
-学校返回的目录取决于账号资格、校区和当前开放情况。先刷新目录，切换场馆前停止任务并暂停已启用的计划。
+学校返回的目录取决于账号资格、校区和当前开放情况。仅启用计划时，可以切换场馆、修改每日限制和保存或加载快捷配置，无需暂停计划。计划执行时使用当时的场馆和预约设置。切换场馆后请检查所选时段。
 
 **可以在手机上打开 GitHub 页面预约吗？**
 
@@ -127,31 +134,45 @@ python -m venv .venv
 
 </details>
 
+## Quick start
+
+Download the package for your computer from [Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest). Both packages include Python. No setup script is needed.
+
+- **Windows 10/11 x64:** Extract the entire ZIP, then run `Fitness.exe`. Keep `runtime/` next to it. The desktop window requires Microsoft Edge WebView2.
+- **macOS 15+ on Apple Silicon:** Open the DMG and drag **XMU Fit.app** to Applications. The app is not notarized by Apple. Check the package checksum and follow your device’s security policy.
+
+**Automatic booking on launch is enabled by default.** Disable it in settings before signing in if you only want to browse. Use the QR code or the school sign-in window opened by the app. Choose **打开网页版** in the sidebar for browser access. Closing the tab does not stop background tasks. Use **退出程序** to quit.
+
 ## 开发与验证
 
-Windows 和 macOS 共用一个主分支。每次推送到 `main`，GitHub Actions 会测试并打包两个平台，两端均通过后自动发布到 [Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)。首个双平台版本为 `v1.1.0`，后续版本自动递增补丁号。Pull Request 只运行测试和打包。
+Windows 和 macOS 共用源码和根目录 `VERSION`。发布新版本时同时更新 `VERSION` 与 [更新日志](CHANGELOG.md)，不再自动递增补丁号。GitHub Actions 在两个平台分别构建和测试，均通过后才可发布。Pull Request 不发布。
 
-每个 Release 提供 Windows ZIP、Mac DMG 和各自同名的 `.sha256` 校验文件。顶部下载按钮始终指向最新正式版本。构建产物也保存在 [Desktop checks](https://github.com/SakuraLoveForever/XMU-Fit/actions) 的 Artifacts 中，历史 Release 保留。
+| 平台 | 本机构建产物 | 分发文件（以 v1.1.3 为例） |
+| --- | --- | --- |
+| Windows x64 | `release/Windows/Fitness.exe` 和旁边的 `runtime/` | `release/packages/XMU-Fit-v1.1.3-Windows-x64.zip` |
+| Apple Silicon | `release/macOS/Fitness.dmg` | `release/packages/XMU-Fit-v1.1.3-macOS-arm64.dmg` |
+
+校验文件将扩展名替换为 `.sha256`，例如 `XMU-Fit-v1.1.3-Windows-x64.sha256`。构建记录见 [Desktop checks](https://github.com/SakuraLoveForever/XMU-Fit/actions)。
 
 | 目录 | 内容 |
 | --- | --- |
 | [backend](backend/) | 共用的预约、订单、计划、通知和登录逻辑 |
-| [backend/windows](backend/windows/) | Windows 托盘、启动项、本地网页入口和 PowerShell 构建脚本 |
-| [backend/macos](backend/macos/) | Mac 菜单栏、启动项、应用入口和 DMG 构建脚本 |
+| [backend/windows](backend/windows/) | Windows 托盘、启动项和本地网页入口 |
+| [backend/macos](backend/macos/) | Mac 菜单栏、启动项和应用入口 |
+| [scripts](scripts/) | Windows 和 macOS 的开发、构建脚本 |
 | [desktop](desktop/) | 共用的 React 界面和 Tauri 外壳 |
 | [tests](tests/) | 离线测试及运行入口 |
 | [docs](docs/) | 界面预览、设计规范和通信协议 |
 
-根目录的两个 Windows 启动脚本和桌面程序查找的 desktop_bridge.py 入口保留原路径。
+开发命令均在仓库根目录运行。**只使用发行版不需要以下步骤。**
 
 ### Windows 本地构建
 
-桌面端使用 Tauri 2，React 负责界面，Python 控制器负责调度、查询、串行提交和订单核对。两个入口共用状态。源码包不含编译产物，构建需要 Node.js、Rust MSVC 工具链及 Windows C++ 构建工具。详见 [构建说明](desktop/README.md)、[桥接协议](docs/bridge_contract.md) 和 [设计系统](docs/DESIGN_SYSTEM.md)。
+桌面端使用 Tauri 2，React 负责界面，Python 控制器负责调度、查询、串行提交和订单核对。两个入口共用状态。源码包不含编译产物，构建需要 Python 3.14 x64、Node.js、Rust MSVC 工具链及 Windows C++ 构建工具。详见 [构建说明](desktop/README.md)、[桥接协议](docs/bridge_contract.md) 和 [设计系统](docs/DESIGN_SYSTEM.md)。
 
 ```powershell
-.\setup.ps1
-.\backend\windows\build-web.ps1
-.\backend\windows\build.ps1
+.\scripts\windows\setup.ps1
+.\scripts\windows\build.ps1
 .\.venv\Scripts\python.exe -B -X utf8 tests/run.py -v
 .\.venv\Scripts\python.exe -B -X utf8 desktop\verify.py local
 ```
@@ -164,6 +185,14 @@ Windows 和 macOS 共用一个主分支。每次推送到 `main`，GitHub Action
 ```
 
 公开测试不包含历史版本回放和依赖真实验证码图片的私有样本测试。离线检查覆盖选择、调度、防重、停止和界面状态，不能代表每个场馆的线上下单能力。
+
+### macOS 本地构建
+
+在 Apple Silicon Mac 上按 [开发环境说明](backend/macos/README.md) 准备依赖，再运行：
+
+```sh
+bash scripts/macos/build.sh
+```
 
 ## 致谢与授权
 

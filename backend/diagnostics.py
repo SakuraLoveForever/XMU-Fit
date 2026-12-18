@@ -2,6 +2,7 @@
 import importlib.metadata
 from platform_support import data_root
 from collections import deque
+from contextvars import ContextVar
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -26,7 +27,18 @@ _backups = 3
 _success_history = None
 _exception_history = None
 DISPLAY_LIMIT = 100
-_record_start = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z]+ ')
+# Only regular monitoring queries have a start-to-start interval. Manual reads
+# and the final availability check during submission never inherit this value.
+poll_interval_ms = ContextVar('poll_interval_ms', default=None)
+# Scoped to one synchronous order read, including concurrent worker threads.
+order_query_batch = ContextVar('order_query_batch', default=None)
+# Older logs replaced individual timestamp digits with the redaction marker.
+_digit = r'(?:\d|\[已隐藏\])'
+_pair = _digit + '{2}'
+LOG_START = re.compile(
+    rf'^{_pair}{_pair}-{_pair}-{_pair}[ T](?P<time>{_pair}:{_pair}:{_pair}(?:[.,]\d+)?)'
+    r'(?:Z|[+-]\d{2}:\d{2})?\s+(?:(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+)?(?P<message>.*)$'
+)
 _booking_success = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} INFO 预约成功 date=\d{4}-\d{2}-\d{2} time=\d{2}:\d{2}-\d{2}:\d{2}$')
 _keys = r'(?:phpsessid|sid|token|cookie|cookies|authorization|uid|card_id|student_num|student_id|学生号|学号|webhook|secret|password|captcha|验证码|sign)'
 _fields = re.compile(r'([\"\x27]?' + _keys + r'[\"\x27]?\s*[:=]\s*)(?:\"[^\"]*\"|\x27[^\x27]*\x27|[^\s,}\]]+)', re.I)
@@ -199,7 +211,7 @@ class LogReader:
 
     def _line(self, line):
         line = redact(line)
-        if _record_start.match(line) or not self.records:
+        if LOG_START.match(line) or not self.records:
             self.records.append(line)
         else:
             self.records[-1] += '\n' + line

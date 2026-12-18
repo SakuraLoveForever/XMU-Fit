@@ -3,7 +3,7 @@ from typing import Optional, Dict, Any
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from diagnostics import logger, register_secrets
+from diagnostics import logger, register_secrets, order_query_batch
 
 
 
@@ -99,9 +99,13 @@ class ApiClient:
             except (AttributeError, TypeError, ValueError):
                 headers_text = after_headers_text = "unknown"
             retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
-            logger.info("HTTP method=%s path=%s status=%s elapsed_ms=%.1f headers_ms=%s after_headers_ms=%s retry_after_seconds=%s",
-                        method, route, response.status_code, elapsed_ms, headers_text, after_headers_text,
-                        retry_after if retry_after is not None else "unknown")
+            batch_success = (order_query_batch.get() is not None
+                             and route.rsplit('/', 1)[-1].lower() in ('mysubscribe', 'orderdetails')
+                             and 200 <= response.status_code < 300 and retry_after is None)
+            if not batch_success:
+                logger.info("HTTP method=%s path=%s status=%s elapsed_ms=%.1f headers_ms=%s after_headers_ms=%s retry_after_seconds=%s",
+                            method, route, response.status_code, elapsed_ms, headers_text, after_headers_text,
+                            retry_after if retry_after is not None else "unknown")
             if response.status_code == 429 or retry_after is not None:
                 logger.warning("HTTP服务端退避信号 method=%s path=%s status=%s rate_limited=%s retry_after_seconds=%s",
                                method, route, response.status_code, response.status_code == 429,

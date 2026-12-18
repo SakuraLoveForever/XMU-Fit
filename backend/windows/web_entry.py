@@ -75,7 +75,7 @@ def launch():
         except win32api.error as exc:
             if exc.winerror != 2:
                 raise
-            exe = ROOT / "desktop" / "Fitness.exe"
+            exe = (ROOT.parent if ROOT.name == "runtime" else ROOT / "release" / "Windows") / "Fitness.exe"
             subprocess.Popen([str(exe)], cwd=ROOT, env=dict(os.environ, FITNESS_OPEN_BROWSER="1"))
             return
         win32api.CloseHandle(existing)

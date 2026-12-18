@@ -1,7 +1,7 @@
 """我的预约页面；不显示姓名、学号、订单标识或核销码。"""
 import tkinter as tk
 from tkinter import ttk, messagebox
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 import queue
 import threading
@@ -9,10 +9,11 @@ from orders import OrdersError, OfficialOrder
 
 class OrdersView(ttk.Frame):
     PAGE_SIZE = 20
-    def __init__(self, parent, booking_provider, run_async, on_reconciled=None, reader_factory=None, history_load=None):
+    def __init__(self, parent, booking_provider, run_async, on_reconciled=None, reader_factory=None, history_load=None, query_allowed=None):
         super().__init__(parent, padding=8)
         self.provider, self.run_async = booking_provider, run_async
         self.reader_factory = reader_factory
+        self.query_allowed = query_allowed or (lambda: "")
         self.history_load = history_load or (lambda name: {})
         self._keep_history = False
         self._cancel = threading.Event()
@@ -119,6 +120,29 @@ class OrdersView(ttk.Frame):
         retained_ids = {row.order_id for row in retained}
         return retained + tuple(row for row in incoming if row.date or row.order_id not in retained_ids)
 
+    def pause_for_booking(self, reason="预约任务执行中"):
+        """Invalidate only the display read. In-flight HTTP may finish."""
+        if self.loading:
+            self._cancel.set()
+            self.generation += 1
+            self.loading = False
+        self.status.set(reason + "，我的预约暂仅显示缓存和本地回执；任务结束后可刷新")
+        self.refresh_button.configure(state='normal')
+
+    @contextmanager
+    def _reader_lock(self, booking, cancelled):
+        # A cancelled display reader must not wait behind an order submission
+        # and later acquire its lock to reconcile an obsolete snapshot.
+        while not booking._lock.acquire(blocking=False):
+            if cancelled.wait(.02):
+                raise OrdersError('cancelled', '旧查询已取消')
+        try:
+            if cancelled.is_set():
+                raise OrdersError('cancelled', '旧查询已取消')
+            yield
+        finally:
+            booking._lock.release()
+
     def open_cached(self):
         booking = self.provider()
         if booking is None:
@@ -183,6 +207,10 @@ class OrdersView(ttk.Frame):
         booking=self.provider()
         if booking is None:
             self.clear_account();self.status.set('请先登录');return
+        reason = self.query_allowed()
+        if reason:
+            self.pause_for_booking(reason)
+            return
         self._cancel.set()
         self._cancel = cancelled = threading.Event()
         self.loading = True
@@ -236,7 +264,7 @@ class OrdersView(ttk.Frame):
                 snapshot = read(progress,partial)
                 progress('')
                 guard = getattr(read, 'safe_to_unlock', None)
-                with booking._lock if guard else nullcontext():
+                with self._reader_lock(booking, cancelled) if guard else nullcontext():
                     progress('')
                     if cached or guard and not guard():
                         snapshot = replace(snapshot,history_omitted=True)

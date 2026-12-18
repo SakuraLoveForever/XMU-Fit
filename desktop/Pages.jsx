@@ -1058,12 +1058,12 @@ function Account({ settings, runtime, run, busy }) {
     <div className="p-stack">
       <Card
         title="学校会话"
-        subtitle="使用企业微信扫码，在手机上确认后返回助手验证登录状态。"
+        subtitle="扫码确认或在官方认证窗口完成登录后，助手会自动验证并刷新场次。"
         icon={ShieldCheck}
       >
         <p className="p-session">
           <ShieldCheck size={19} />
-          {id.status || "请检查登录状态"}
+          {settings.identity?.status || "请检查登录状态"}
         </p>
         <Actions>
           <button
@@ -1087,7 +1087,7 @@ function Account({ settings, runtime, run, busy }) {
           </button>
         </Actions>
         <p className="p-note">
-          官方认证页面提供密码、动态码等登录方式。助手不会自动导入浏览器中的登录结果。
+          请在助手打开的学校认证窗口完成密码或动态码认证。助手不保存密码。
         </p>
         <div className="p-divider" />
         <Field label="账号备注" help="仅保存于本机，留空沿用现有备注">
@@ -1182,6 +1182,17 @@ function Account({ settings, runtime, run, busy }) {
           </button>
         </Actions>
         <p className="p-status">{rt.status}</p>
+      </Card>
+      <Card title="软件更新" subtitle={`当前版本 ${settings.version || "开发版"}`} icon={Monitor}>
+        <Actions>
+          <button disabled={busy || settings.update?.checking} onClick={() => run("update_check")}>
+            {settings.update?.checking ? "正在查询…" : "检查更新"}
+          </button>
+          {settings.update?.available && <button disabled={busy} onClick={() => run("update_download")}>
+            在浏览器下载 v{settings.update.available}
+          </button>}
+        </Actions>
+        <p className="p-status">{settings.update?.message || "仅点击时连接 GitHub，不会自动替换正在运行的程序。"}</p>
       </Card>
     </div>
   );

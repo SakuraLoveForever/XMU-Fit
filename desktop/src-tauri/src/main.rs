@@ -67,9 +67,14 @@ fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box
     let exe=env::current_exe()?;
     #[cfg(windows)]
     let mut cmd = {
-        let root=exe.ancestors().find(|p|p.join("desktop_bridge.py").is_file()).ok_or("backend missing")?;
-        let mut cmd=Command::new(root.join(".venv/Scripts/python.exe"));
-        cmd.current_dir(root).args(["-X","utf8","-u","desktop_bridge.py"]).creation_flags(0x08000000);
+        // Resolve only beside this binary. A broken install must never run a parent checkout.
+        let root=exe.parent().ok_or("backend missing")?.join("runtime");
+        let mut cmd=Command::new(root.join("python/python.exe"));
+        cmd.current_dir(&root).args(["-E","-s","-B","-X","utf8","-u","desktop_bridge.py"])
+            .env_remove("PYTHONHOME").env_remove("PYTHONPATH").env_remove("__PYVENV_LAUNCHER__")
+            .env_remove("TCL_LIBRARY").env_remove("TK_LIBRARY")
+            .env("PYTHONNOUSERSITE","1").env("PYTHONDONTWRITEBYTECODE","1")
+            .creation_flags(0x08000000);
         cmd
     };
     #[cfg(target_os="macos")]
@@ -79,7 +84,7 @@ fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box
         cmd.current_dir(root);
         cmd
     };
-    cmd.env("FITNESS_DESKTOP_EXE",&exe)
+    cmd.env("FITNESS_DESKTOP_EXE",&exe).env("FITNESS_VERSION",env!("CARGO_PKG_VERSION"))
        .stdin(Stdio::piped()).stdout(Stdio::piped())
        .stderr(if verify {Stdio::inherit()} else {Stdio::null()});
     if verify {cmd.arg("--offline");}
@@ -123,7 +128,34 @@ fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box
     window.app_handle().exit(0);
     Ok(())
 }
+// Isolated school window: no desktop commands, callback only via parent pipe.
+fn official_login() {
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows.clear();
+    tauri::Builder::default().setup(|app| {
+        let handle = app.handle().clone();
+        let start = "https://ids.xmu.edu.cn/authserver/login?service=https%3A%2F%2Fxdty.xmu.edu.cn%2Fbdlp_h5_fitness_test%2Fpublic%2Findex.php%2Findex%2Flogin%2FxmLogin";
+        tauri::WebviewWindowBuilder::new(app, "school", tauri::WebviewUrl::External(start.parse()?))
+            .title("厦门大学统一身份认证 · 登录后自动返回").inner_size(980., 720.)
+            .incognito(true)
+            .on_navigation(move |url| {
+                if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() { return false; }
+                let host = url.host_str().unwrap_or_default();
+                if host == "xdty.xmu.edu.cn" && url.path() == "/bdlp_h5_fitness_test/view/main/login/xdLogin.html" {
+                    if url.as_str().len() <= 16384 {
+                        let _ = writeln!(std::io::stdout(), "{}", url);
+                    }
+                    handle.exit(0);
+                    return false;
+                }
+                host.ends_with(".xmu.edu.cn")
+            }).build()?;
+        Ok(())
+    }).run(context).expect("school window");
+}
+
 fn main(){
+    if env::args().nth(1).as_deref()==Some("--official-login") {return official_login()}
     let verify=env::args().nth(1).as_deref()==Some("--verify");
     let (tx,rx)=mpsc::channel::<Job>();
     #[cfg(target_os="macos")]

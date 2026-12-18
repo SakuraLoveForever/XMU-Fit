@@ -15,7 +15,7 @@ export default function SportsPicker({s, send}) {
   const categories = catalog.categories || [], stadiums = catalog.stadiums || [];
   const venues = catalog.venues || [], areas = catalog.areas || [];
   const locked = s.monitoring || s.submitting || s.busy || s.draining ||
-    s.login_pending || s.plan?.enabled || !s.has_session;
+    s.login_pending || !s.has_session;
   const loading = pending || catalog.loading;
   const disabled = locked || loading;
   const campuses = [...new Set(stadiums.map(row=>row.campus).filter(Boolean))];
@@ -30,7 +30,6 @@ export default function SportsPicker({s, send}) {
   const currentBadminton = text(court.category_id) === "3" || !!court.badminton_mode;
   const reason = !s.has_session ? "请先登录后选择场馆。" :
     s.submitting ? "请等待当前预约结果返回后再切换。" :
-    s.plan?.enabled ? "请先暂停预约计划，再切换场馆。" :
     s.monitoring ? "请先停止自动预约，再切换场馆。" :
     s.busy || s.draining || s.login_pending ? "当前操作结束后可切换场馆。" :
     "切换场馆或模式后，请确认日期与预约范围。";
@@ -73,6 +72,7 @@ export default function SportsPicker({s, send}) {
     </summary>
     <div className="sports-body" aria-busy={!!loading}>
       <p className="sports-help">{reason}</p>
+      {s.plan?.enabled && <p className="sports-help" role="status">计划执行时使用当前场馆和预约设置。</p>}
       <section className="sports-presets" aria-label="保存的配置">
         <p className="sports-help">配置保存当前已应用的场馆、模式、日期、时段和查询间隔。</p>
         {[0,1,2].map(index=>{

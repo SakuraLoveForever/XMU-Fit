@@ -55,7 +55,7 @@ class SingleInstance:
 class NativeTray:
     MESSAGE=win32con.WM_USER+20
     ICON_PATH=Path(__file__).resolve().with_name('tray.ico')
-    LABELS=[('open','打开窗口'),('orders','我的预约'),('logs','运行日志'),('pause','暂停任务'),('resume','恢复任务'),('exit','退出')]
+    LABELS=[('open','打开窗口'),('web_open','打开网页版'),('orders','我的预约'),('logs','运行日志'),('pause','暂停任务'),('resume','恢复任务'),('exit','退出')]
     def __init__(self,emit):
         self.emit=emit;self.hwnd=None;self.thread=None;self.ready=threading.Event();self.available=False;self._stop=threading.Event()
         self._menu_active=False;self._last_open=float('-inf')

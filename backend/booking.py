@@ -21,7 +21,7 @@ import requests
 from platform_support import data_root
 
 from xdty_booking.api import ApiClient, XdtyApi
-from diagnostics import logger, register_secrets, business_result
+from diagnostics import logger, register_secrets, business_result, poll_interval_ms
 
 
 class SafeError(Exception):
@@ -236,7 +236,7 @@ class Booking:
                         chosen.append(options[index])
                         self._court_rotation[key] = index + 1
                 slots = chosen
-            logger.info("场次查询成功 count=%s available=%s elapsed_ms=%.1f", len(slots), sum(s.remaining > 0 for s in slots), (time.perf_counter()-started)*1000)
+            logger.info("场次查询成功 count=%s available=%s elapsed_ms=%.1f sport=%s campus=%s%s", len(slots), sum(s.remaining > 0 for s in slots), (time.perf_counter()-started)*1000, self.court["project_name"], self.court["campus"], (" interval_ms=%.1f" % poll_interval_ms.get()) if poll_interval_ms.get() is not None else "")
             return slots
         except SafeError:
             logger.warning("场次查询未成功 elapsed_ms=%.1f", (time.perf_counter()-started)*1000)
@@ -332,7 +332,58 @@ class Booking:
             raise SafeError("该场次已有成功或结果未知的提交，请先核对官方预约记录" if self.multi else
                             "该日期已有成功或结果未知的提交，请先核对官方预约记录")
 
+    @staticmethod
+    def _attempt_schema(db):
+        db.execute("CREATE TABLE IF NOT EXISTS order_attempts (account TEXT,day TEXT,stadium TEXT,venue TEXT,slot_time TEXT,area_id TEXT,attempt_id TEXT,order_id TEXT DEFAULT '',PRIMARY KEY(account,day,stadium,venue,slot_time))")
+
+    def bind_confirmed_order(self, entry, order_id):
+        """Bind one independently identified test order to its original local attempt."""
+        from datetime import datetime, timezone
+        if entry.get('account') != self.account or not str(order_id).isdigit():
+            return False
+        context = (self.account, entry['date'], str(entry['stadium_id']), str(entry['venue_id']), entry['time'])
+        with self._lock, self._db() as db:
+            self._attempt_schema(db)
+            current = db.execute("SELECT area_id,state,order_id FROM order_slots WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?", context).fetchone()
+            if not current or current[0] != str(entry['area_id']) or current[1] != 'success':
+                return False
+            attempt = db.execute("SELECT attempt_id,order_id FROM order_attempts WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?", context).fetchone()
+            expected = entry.get('attempt_id')
+            if expected:
+                if not attempt or attempt[0] != expected:
+                    return False
+            else:
+                # Older releases saved the precise test registration time and a
+                # submit event. Require the latest event to identify that attempt.
+                if not entry.get('token_id') or not isinstance(entry.get('old_ids'), list) or str(order_id) in entry['old_ids']:
+                    return False
+                event = db.execute("SELECT reason,created FROM order_events WHERE account=? AND day=? AND reason LIKE '提交前持久化:%' ORDER BY id DESC LIMIT 1", (self.account,entry['date'])).fetchone()
+                if not event:
+                    return False
+                if db.execute("SELECT COUNT(*) FROM order_events WHERE account=? AND day=? AND reason LIKE '提交前持久化:%' AND created=?", (self.account,entry['date'],event[1])).fetchone()[0] != 1:
+                    return False
+                registered = float(entry['due_at']) - int(entry['minutes'])*60
+                submitted = datetime.fromisoformat(event[1]).replace(tzinfo=timezone.utc).timestamp()
+                if not 0 <= registered - submitted <= 5:
+                    return False
+                expected = event[0].split(':',1)[1]
+                if attempt and attempt[0] != expected:
+                    return False
+            if current[2] and str(current[2]) != str(order_id):
+                return False
+            if attempt and attempt[1] and str(attempt[1]) != str(order_id):
+                return False
+            db.execute("UPDATE order_slots SET order_id=? WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?", (str(order_id),*context))
+            db.execute("INSERT OR REPLACE INTO order_attempts VALUES (?,?,?,?,?,?,?,?)", (*context,str(entry['area_id']),expected,str(order_id)))
+            entry['attempt_id'] = expected
+            return True
+
     def _journal_attempt(self, db, slot, attempt_id):
+        self._attempt_schema(db)
+        db.execute("INSERT OR REPLACE INTO order_attempts VALUES (?,?,?,?,?,?,?,?)", (*self._slot_identity(slot),str(slot.column_id),attempt_id,''))
+        db.execute("CREATE TABLE IF NOT EXISTS order_attempt_names (attempt_id TEXT PRIMARY KEY,venue TEXT,area_name TEXT)")
+        db.execute("INSERT OR REPLACE INTO order_attempt_names VALUES (?,?,?)", (attempt_id,slot.venue,slot.area_name))
+        object.__setattr__(slot, '_attempt_id', attempt_id)
         if self.multi:
             db.execute("INSERT OR REPLACE INTO sport_venues VALUES (?,?,?)",
                        (*self._slot_identity(slot)[2:4], self.court["category_id"]))
@@ -353,6 +404,9 @@ class Booking:
     def _confirm_attempt(self, db, slot, result):
         data = result.get('data', {})
         oid = data.get('order_id', '') if isinstance(data, dict) else ''
+        if oid:
+            self._attempt_schema(db)
+            db.execute("UPDATE order_attempts SET order_id=? WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?", (str(oid),*self._slot_identity(slot)))
         if self.multi:
             db.execute("UPDATE order_slots SET state='success',order_id=? WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?",
                        (str(oid or ''), *self._slot_identity(slot)))
@@ -466,10 +520,79 @@ class Booking:
                 # 已持久化 unknown，仍能防重。实际预约成功必须交给调用方通知。
                 pass
 
+    def order_unlock_candidates(self):
+        """Read-only hint for display caching. Reconciliation remains authoritative."""
+        with self._lock, self._db() as db:
+            legacy = "SELECT COALESCE(m.order_id,'') FROM orders o LEFT JOIN order_meta m USING(account,day) WHERE o.account=?"
+            if self.multi:
+                legacy += " AND NOT EXISTS (SELECT 1 FROM order_legacy_resolved r WHERE r.account=o.account AND r.day=o.day AND r.slot_time=m.slot_time AND r.area_id=m.area_id AND COALESCE(r.order_id,'')=COALESCE(m.order_id,''))"
+            rows = list(db.execute(legacy, (self.account,)))
+            # A success without an ID cannot be released by historical details.
+            # Live active rows can still identify it. Keep unknown submissions conservative.
+            rows += list(db.execute("SELECT order_id FROM order_slots WHERE account=? AND (state<>'success' OR COALESCE(order_id,'')<>'')", (self.account,)))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='order_unattributed'").fetchone():
+                rows += list(db.execute("SELECT order_id FROM order_unattributed WHERE account=?", (self.account,)))
+        return None if any(not row[0] for row in rows) else {str(row[0]) for row in rows}
+
     def fetch_orders(self, *, active_only=False):
         from orders import fetch_orders
         with self._lock:
             return fetch_orders(self.api, active_only=active_only)
+
+    def release_test_order(self, entry, recent_order_limit=5):
+        """Release one confirmed test attempt using live targeted evidence only."""
+        from types import SimpleNamespace
+        from sports_catalog import CancelTarget, verify_cancelled
+        from orders import fetch_orders
+        from xdty_booking.api.endpoints import cancelled_order_cache
+        if entry.get('account') != self.account or not entry.get('attempt_id') or entry.get('state') != 'done':
+            raise SafeError('测试订单关联不完整，请刷新官方记录核对防重')
+        target = CancelTarget(**entry['target'])
+        if (str(entry.get('order_id')) != target.order_id or entry['date'] != target.date
+                or entry['time'] != target.time or entry['area_name'] != target.area_name):
+            raise SafeError('测试订单身份不一致，防重记录已保留')
+        context = (self.account,entry['date'],str(entry['stadium_id']),str(entry['venue_id']),entry['time'])
+        with self._lock:
+            evidence = {}
+            def details(oid, number):
+                response = self.api.order_details(oid,number)
+                if str(oid) == target.order_id:
+                    evidence['target'] = response
+                return response
+            api = SimpleNamespace(my_subscribe=self.api.my_subscribe,order_details=details)
+            snapshot = fetch_orders(api,target_order_id=target.order_id,recent_order_limit=recent_order_limit,target_date=entry['date'])
+            payload = evidence.get('target', {})
+            if not snapshot.complete or payload.get('status') != 1:
+                raise SafeError('测试订单已取消，实时核对不完整；防重暂保留，请刷新官方记录')
+            verify_cancelled(payload['data'],target)
+            for row in snapshot.records:
+                if row.order_id == target.order_id:
+                    if row.state != 'cancelled':
+                        raise SafeError('该订单仍含有效或待核对场次，防重已保留')
+                elif row.state not in ('ended','cancelled'):
+                    if (not row.date or not row.time or
+                        row.date == entry['date'] and row.time == entry['time']
+                        and row.stadium_id in ('',str(entry['stadium_id']))
+                        and row.venue_id in ('',str(entry['venue_id']))):
+                        raise SafeError('存在可能冲突的有效或待核对订单，防重已保留')
+            with cancelled_order_cache(self._cache_account,entry['stadium_id'],entry['venue_id']) as cache, self._db() as db:
+                self._attempt_schema(db)
+                attempt = db.execute("SELECT attempt_id,order_id,area_id FROM order_attempts WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?",context).fetchone()
+                lock = db.execute("SELECT state,order_id,area_id FROM order_slots WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?",context).fetchone()
+                expected = (entry['attempt_id'],target.order_id,str(entry['area_id']))
+                if attempt != expected:
+                    raise SafeError('本地提交身份已变化，防重记录已保留')
+                if not lock:
+                    return True
+                if lock != ('success',target.order_id,str(entry['area_id'])):
+                    raise SafeError('本地预约已变化，防重记录已保留')
+                if not cache.stage(entry['date'],entry['time'],entry['area_id'],target.order_id):
+                    raise SafeError('仍有提交正在处理，防重记录已保留，请稍后核对')
+                db.execute("DELETE FROM order_slots WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?",context)
+                self._unattributed_schema(db)
+                db.execute("DELETE FROM order_unattributed WHERE account=? AND day=? AND slot_time=? AND order_id=?", (self.account,entry['date'],entry['time'],target.order_id))
+            logger.info('测试订单防重已清理 date=%s time=%s',entry['date'],entry['time'])
+            return True
 
     def reconcile_monitor(self, progress=None):
         """Check all pages, expanding the entire history for potential unlocks."""
@@ -560,6 +683,28 @@ class Booking:
             contexts += [(day,tm,'16','14',area,oid) for day,tm,area,oid in db.execute("SELECT day,slot_time,area_id,order_id FROM order_meta WHERE account=? AND order_id<>''", (self.account,))]
             self._unattributed_schema(db)
             whole_contexts = contexts + [(day,tm,'','','',oid) for day,tm,oid in db.execute("SELECT day,slot_time,order_id FROM order_unattributed WHERE account=? AND order_id<>''",(self.account,))]
+        # Active official records can identify a successful local attempt even
+        # when the service omits numeric venue fields. Require both saved names.
+        with self._lock, self._db() as db:
+            self._attempt_schema(db)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='order_attempt_names'").fetchone():
+                pending = list(db.execute("""SELECT s.day,s.slot_time,s.stadium,s.venue,s.area_id,a.attempt_id,n.venue,n.area_name
+                    FROM order_slots s JOIN order_attempts a USING(account,day,stadium,venue,slot_time)
+                    JOIN order_attempt_names n ON n.attempt_id=a.attempt_id
+                    WHERE s.account=? AND s.state='success' AND COALESCE(s.order_id,'')=''""",(self.account,)))
+                for day,tm,stadium,venue,area,attempt,name,area_name in pending:
+                    matches = [r for r in snapshot.records if r.state=='active' and r.order_id and r.date==day and r.time==tm
+                               and name and area_name and name in r.venue.split(' / ') and area_name in r.venue.split(' / ')
+                               and (not r.stadium_id or r.stadium_id==stadium) and (not r.venue_id or r.venue_id==venue)
+                               and (not r.area_id or r.area_id==area)]
+                    candidates = {r.order_id for r in matches}
+                    owners = [(d,t) for d,t,st,v,ar,at,n,an in pending if d==day and t==tm and n==name and an==area_name]
+                    if snapshot.complete and len(candidates)==1 and len(owners)==1:
+                        oid=next(iter(candidates))
+                        db.execute("UPDATE order_slots SET order_id=? WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=?", (oid,self.account,day,stadium,venue,tm))
+                        db.execute("UPDATE order_attempts SET order_id=? WHERE attempt_id=?", (oid,attempt))
+                        contexts.append((day,tm,stadium,venue,area,oid))
+                        whole_contexts.append((day,tm,stadium,venue,area,oid))
         normalized=[]
         for r in snapshot.records:
             if (getattr(r,'whole_cancelled',False) and r.state=='cancelled' and r.order_id

@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from collections import OrderedDict
+from diagnostics import logger, order_query_batch
 
 # Only display reads may opt in. Reconciliation and reminders always read live.
 _history_cache = OrderedDict()
@@ -148,7 +149,39 @@ def _whole_cancelled(raw, payload):
                 for key in ('order_id','order_num')))
 
 
-def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None, active_only=False, use_history_cache=False, saved_history=None, reuse_saved=False):
+def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None, active_only=False, use_history_cache=False, saved_history=None, reuse_saved=False, unlock_ids=(), target_order_id=None, recent_order_limit=None, target_date=None):
+    if recent_order_limit is not None and (type(recent_order_limit) is not int or recent_order_limit < 1):
+        raise ValueError('最近预约检查条数须为正整数')
+    metrics = dict(list_requests=0, cache_hits=0, detail_requests=0, count=0)
+    token = order_query_batch.set(metrics)
+    started = time.perf_counter()
+    snapshot = None
+    try:
+        snapshot = _fetch_orders(api, max_pages=max_pages, monitor_ids=monitor_ids, progress=progress,
+                                 on_records=on_records, active_only=active_only, use_history_cache=use_history_cache,
+                                 saved_history=saved_history, reuse_saved=reuse_saved, unlock_ids=unlock_ids,
+                                 metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date)
+        if (snapshot.complete and snapshot.history_omitted and reuse_saved and unlock_ids
+                and any(row.state == 'cancelled' and row.order_id in unlock_ids for row in snapshot.records)):
+            # Some servers report a partly cancelled order as active in the list.
+            # Its detail can reveal a cancellation only after other history was reused.
+            snapshot = None
+            snapshot = _fetch_orders(api, max_pages=max_pages, monitor_ids=monitor_ids, progress=progress,
+                                     on_records=on_records, active_only=active_only, use_history_cache=False,
+                                     saved_history=saved_history, reuse_saved=False, unlock_ids=(), metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date)
+        return snapshot
+    finally:
+        order_query_batch.reset(token)
+        complete = snapshot is not None and snapshot.complete
+        log = logger.info if complete else logger.warning
+        log('订单同步%s count=%s list_requests=%s cache_hits=%s detail_requests=%s elapsed_ms=%.1f',
+            '完成' if complete else '未完成', metrics['count'],
+            metrics['list_requests'], metrics['cache_hits'], metrics['detail_requests'],
+            (time.perf_counter() - started) * 1000)
+
+
+def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_only, use_history_cache,
+                  saved_history, reuse_saved, unlock_ids, metrics, target_order_id=None, recent_order_limit=None, target_date=None):
     """Exhaust pagination. Live projections omit history, display may cache terminal rows.
 
     use_history_cache is for views that already prohibit unlocks. A cached
@@ -164,16 +197,19 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
         if progress:
             progress(f"正在核对官方预约 · 第 {page} 页")
         try:
+            metrics['list_requests'] += 1
             response = api.my_subscribe(page=page)
         except Exception:
             raise OrdersError('offline', '官方预约查询网络异常；未解除任何防重') from None
         if not isinstance(response, dict) or response.get('status') != 1:
+            logger.warning('订单列表业务请求失败 page=%s', page)
             info = str(response.get('info', '')) if isinstance(response, dict) else ''
             if any(s in info for s in ('登录', '认证', '会话')):
                 raise OrdersError('expired', '登录已过期，请重新认证')
             raise OrdersError('data', '官方预约接口返回异常；未解除任何防重')
         rows = response.get('data')
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+            logger.warning('订单列表响应格式异常 page=%s', page)
             raise OrdersError('data', '官方预约列表格式异常')
         if not rows:
             break
@@ -207,11 +243,29 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
             break
     else:
         complete, warning, page = False, '分页达到安全上限；保留防重', max_pages
-    selected = [raw for raw, historical in pending
-                if (_state(raw)[0] not in ("ended", "cancelled") if active_only else full or not historical)]
+    if target_order_id is not None:
+        full = False
+    recent_ids = {_text(raw.get('order_id')) for raw,_ in pending[:recent_order_limit]} if recent_order_limit is not None else None
+    def select_detail(raw, historical):
+        if target_order_id is not None:
+            if _text(raw.get('order_id')) == target_order_id or not historical:
+                return True
+            return (recent_ids is not None and _text(raw.get('order_id')) in recent_ids
+                    and (not target_date or not raw.get('date') or raw.get('date') == target_date))
+        if active_only:
+            return _state(raw)[0] not in ('ended','cancelled')
+        return full or not historical
+    selected = [raw for raw,historical in pending if select_detail(raw,historical)]
+    # A manual read that could release a persisted lock must use the original
+    # full live evidence path. Other display reads can reuse unchanged history.
+    if reuse_saved and (unlock_ids is None or any(
+            _state(raw)[0] == 'cancelled' and _text(raw.get('order_id')) in unlock_ids for raw in selected)):
+        reuse_saved = use_history_cache = False
+    metrics['count'] = len(selected)
+    if reuse_saved or on_records:
+        selected.sort(key=lambda raw: _state(raw)[0] != 'active')
     if on_records:
         # List status is official, while this projection never permits unlocks.
-        selected.sort(key=lambda raw: _state(raw)[0] != 'active')
         on_records(tuple(_record(raw, {}) for raw in selected))
     records = []
     for index, raw in enumerate(selected, 1):
@@ -234,14 +288,24 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
         if cached is None:
             cached = _cached_history(key) if key else None
         if cached is not None:
+            metrics['cache_hits'] += 1
             records.extend(cached)
             used_cache = True
             if persistent_key: saved_updates[persistent_key] = [asdict(row) for row in cached]
             if on_records:
                 on_records(tuple(records) + tuple(_record(raw, {}) for raw in selected[index:]))
             continue
+        if (reuse_saved and historical and recent_ids is not None
+                and _text(raw.get('order_id')) not in recent_ids):
+            # Keep bounded list metadata visible without querying older details.
+            records.append(_record(raw, {}))
+            used_cache = True
+            if on_records:
+                on_records(tuple(records) + tuple(_record(raw, {}) for raw in selected[index:]))
+            continue
         first_record = len(records)
         try:
+            metrics['detail_requests'] += 1
             res = api.order_details(_text(raw.get('order_id')), _text(raw.get('order_num')))
             if not isinstance(res, dict) or res.get('status') != 1 or not isinstance(res.get('data'), dict):
                 raise ValueError()
@@ -269,6 +333,7 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
         except OrdersError:
             raise
         except Exception:
+            logger.warning('订单详情查询失败或响应不完整 index=%s', index)
             complete = False
             records.append(_record(raw, {}))
         if on_records:
@@ -279,5 +344,5 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
         saved_history.clear()
         saved_history.update(saved_updates)
     if used_cache and not warning:
-        warning = "已保留上次查询的历史详情；需要核对时请刷新官方记录"
-    return OrderSnapshot(tuple(records), complete, page, warning, used_cache or len(selected) != len(pending))
+        warning = "已复用状态未变化的历史详情，当前预约已实时查询"
+    return OrderSnapshot(tuple(records), complete, page, warning, target_order_id is not None or used_cache or len(selected) != len(pending))

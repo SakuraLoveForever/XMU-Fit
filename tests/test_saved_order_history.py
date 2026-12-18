@@ -50,6 +50,33 @@ class SavedViewTests(unittest.TestCase):
     setUp = fixture.WindowTests.setUp
     tearDown = fixture.WindowTests.tearDown
 
+    def test_custom_limit_survives_restart_and_does_not_skip_older_active_orders(self):
+        from booking import Booking
+        from pathlib import Path
+        self.app.recent_order_limit = 2
+        with patch.object(fixture.gui, 'save') as save:
+            self.app.persist()
+            settings = save.call_args.args[1]
+        self.assertEqual(settings['recent_order_limit'], 2)
+        with patch.object(fixture.gui, 'load', side_effect=lambda name: settings if name == 'settings' else {}):
+            app = fixture.gui.App()
+            app.withdraw()
+        try:
+            self.assertEqual(app.recent_order_limit, 2)
+            book = Booking('isolated', 'one', multi=True, state_path=Path(self.task_temp.name)/'limit.db')
+            with book._db() as db:
+                db.execute("INSERT INTO order_slots VALUES (?,?,?,?,?,?,?,?)",
+                           (book.account,'2026-12-19','16','14','19:30-21:00','67','success',''))
+            app.features._reminder_session = SimpleNamespace(account=book.account, sid='isolated', uid='one')
+            rows = [raw(str(i), 2) for i in range(47)] + [raw('active')]
+            api = SavedHistoryTests().api(rows)
+            with patch('xdty_booking.api.ApiClient'), patch('xdty_booking.api.XdtyApi', return_value=api):
+                result = app.features.orders_reader(book)(None, None)
+            self.assertEqual([call.args[0] for call in api.order_details.call_args_list], ['active','0','1'])
+            self.assertTrue(result.history_omitted)
+        finally:
+            fixture.destroy_window(app)
+
     def test_open_restores_account_history_before_async_read(self):
         v = self.app.features.orders
         self.app.client.account = 'one'
