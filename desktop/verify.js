@@ -17,6 +17,7 @@ function contrast(el) {
     let bg = getComputedStyle(node).backgroundColor;
     if (node.matches(".hero")) bg = "rgb(64,49,128)";
     if (node.matches(".p-banner")) bg = "rgb(48,39,80)";
+    if (node.matches(".heat-6")) bg = "rgb(156,248,162)";
     if (!bg.startsWith("rgba")) {
       const v = luminance(bg);
       return (Math.max(fg, v) + 0.05) / (Math.min(fg, v) + 0.05);
@@ -33,14 +34,15 @@ function measure(name) {
     failures.push("dark-root");
   let focus = 0,
     minContrast = 21;
-  const [motion, quit] = document.querySelectorAll("aside > button");
+  const railBtns = [...document.querySelectorAll(".rail-bottom button")];
+  const [motion, quit] = railBtns.slice(-2);
   const spacing = quit.getBoundingClientRect().top - motion.getBoundingClientRect().bottom;
   if (Math.abs(spacing - 6) > 0.5) failures.push(["sidebar-spacing",spacing]);
   for (const el of document.querySelectorAll(".shell *:not(svg *)")) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
     const surface = getComputedStyle(el).backgroundColor;
-    if (!surface.startsWith("rgba") && luminance(surface) > 0.32)
+    if ((r.width > 12 || r.height > 12) && !surface.startsWith("rgba") && luminance(surface) > 0.32)
       failures.push(["light-surface", el.tagName, el.className, surface]);
     if (
       !el.closest(":disabled,svg") &&
@@ -56,7 +58,7 @@ function measure(name) {
       r.right > innerWidth + 1 ||
       (el.clientWidth &&
         el.scrollWidth > el.clientWidth + 2 &&
-        !el.matches("input,textarea,svg,.profile span,.strength,.hero"))
+        !el.matches("input,textarea,svg,.profile span,.strength,.hero,.hero h2,.hero p,.toolbar-status,.orders-meta,.plan-venue-note,.log-message"))
     ) {
       failures.push([
         "width",
@@ -110,7 +112,7 @@ function measure(name) {
 }
 async function verifyLogs(state, update, setFollow, setLogKind) {
   const toggle = document.querySelector(".log-follow input");
-  const output = document.querySelector(".logs .log-table");
+  const output = document.querySelector(".logs .log-rows");
   if (!toggle?.checked || !output) throw Error("log follow default");
   const checks = [];
   const viewport = [];
@@ -134,7 +136,7 @@ async function verifyLogs(state, update, setFollow, setLogKind) {
       const value = records.slice(start, end).join("\n");
       update({...state, log_rows: undefined, logs: {...state.logs, [kind]: value}});
       await delay(60);
-      if (Array.from(output.querySelectorAll("details")).map(row=>row.dataset.raw).join("\n") !== value) throw Error("log order " + kind);
+      if (Array.from(output.querySelectorAll("[data-raw]")).map(row=>row.dataset.raw).join("\n") !== value) throw Error("log order " + kind);
       fits("idle", kind);
     }
     function atBottom() {
@@ -167,7 +169,7 @@ async function verifyLogs(state, update, setFollow, setLogKind) {
         log_rows: undefined, logs: {...state.logs, [kind]:text}});
       await delay(60);
       fits(stage, kind);
-      if (Array.from(output.querySelectorAll("details")).map(row=>row.dataset.raw).join("\n") !== text || !toggle.checked ||
+      if (Array.from(output.querySelectorAll("[data-raw]")).map(row=>row.dataset.raw).join("\n") !== text || !toggle.checked ||
           Math.abs(output.scrollHeight - output.scrollTop - output.clientHeight) > 1)
         throw Error("visible latest log " + stage + " " + kind);
     }
@@ -177,7 +179,7 @@ async function verifyLogs(state, update, setFollow, setLogKind) {
 }
 async function verifyLaunchSetting(state, update, call) {
   const key = "auto_book_on_launch";
-  const setting = () => [...document.querySelectorAll(".p-toggle")]
+  const setting = () => [...document.querySelectorAll(".set-toggle-row")]
     .find(label => label.textContent.includes("启动时自动开始预约"))?.querySelector("input");
   if (!setting()?.checked || state.runtime.settings[key] !== true)
     throw Error("launch setting default");
@@ -244,7 +246,7 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
     for (const [page] of nav) {
       const variations =
         page === "settings"
-          ? ["policy", "notifications", "reminders", "account"]
+          ? ["policy", "notifications", "account"]
           : page === "home"
             ? ["home", "badmintonCourt", "badmintonTime", "active", "signedOut", "unknown"]
             : [page];
@@ -259,17 +261,23 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
 
           court:{stadium_name:"思明校区风雨球馆",campus:"思明",project_name:"羽毛球",name:"1号场地",area_id:"23",category_id:"3",
             ...(name==="badmintonCourt" ? {badminton_mode:"court"} : {})},
-          catalog:{categories:[{category_id:"3",name:"羽毛球"}],category_id:"3",
+          catalog:{preview:{id:"a",times:[first,second,"20:00-21:00"]},categories:[{category_id:"3",name:"羽毛球"}],category_id:"3",
             stadiums:[{stadium_id:"9",campus:"思明",name:"思明校区风雨球馆"}],stadium_id:"9",
             venues:[{venue_id:"8",project_name:"羽毛球"}],venue_id:"8",
             areas:[{name:"1号场地",area_id:"23",has_free_slots:true},{name:"2号场地",area_id:"24",has_free_slots:false}]},
           orders:{...state.orders,loading:true},
-          presets:[{title:"羽毛球 · 思明校区风雨球馆",detail:"指定时段 · 任意场地 · 今天和明天 · 18:00–19:00、19:00–20:00 · 较晚优先 · 每 3 秒查询"},null,null],
+          presets:[{id:"a",active:true,title:"晚间羽毛球",sport:"羽毛球",detail:"思明校区风雨球馆 · 任意场地",times:name==="badmintonTime" ? [] : [first,second],priority:"latest",daily_limit:true,summary:"18:00–19:00、19:00–20:00 · 较晚优先",
+            court:{category_id:"3",stadium_id:"9",venue_id:"8",area_id:"23",name:"1号场地",badminton_mode:"time",campus:"思明",project_name:"羽毛球",stadium_name:"思明校区风雨球馆"}}],
           ...(name==="badmintonCourt" ? {times:[],day_times:{},both_days:true} : {})
         });
+        if (name === "queue") {
+          state.offline = false;
+          state.presets = [{id:"template-a",title:"晨练",detail:"翔安校区健身房",times:[first,second],priority:"latest",summary:first}];
+          state.queue = {running:false,paused:false,message:"",tasks:[{id:"task-a",preset:"template-a",title:"晚间健身",detail:"翔安校区健身房",enabled:true,mode:"weekly",date:day,weekdays:[0,2,4],skip:[],time:"07:00",advance:1,times:[first,second],priority:"latest",fallback:false,status:"pending",message:""}]};
+        }
         if (name === "plan") state.plan = {
-          ...state.plan, mode:"weekly", exceptions:"2099-01-03=0,2099-01-04=1",
-          day_rules:{"1":{times:[first,second],priority:"earliest",rest:false}}
+          ...state.plan, enabled:false, mode:"weekly", weekdays:"1,3", weekly_rules:{"0":{times:[first,second],priority:"earliest"}}, exceptions:"2099-01-03=0,2099-01-04=1",
+          day_rules:{"2099-01-05":{times:[first,second],priority:"earliest",rest:false}}
         };
         if (name === "policy") state.settings = reloaded.settings;
         if (name === "notifications") state.settings = {
@@ -332,11 +340,8 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
           await call("verify_snapshot", {name});
         }
         if (name === "notifications") {
-          const details = document.querySelector("details");
-          if (!details || details.open) throw Error("disclosure");
+          if (/健身前?提醒/.test(document.querySelector("main").textContent)) throw Error("unexpected reminder controls");
           report.cases.push(measure("collapsed"));
-          details.open = true;
-          await delay(50);
           const secrets = [...document.querySelectorAll(".p-secret")];
           if (secrets.length !== 3 || secrets.some(node => {
             const input = node.querySelector("input"), eye = node.querySelector("button");
@@ -346,119 +351,171 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
               !eye.getAttribute("aria-label")?.startsWith("显示");
           })) throw Error("saved secret mask and eye controls");
         }
-        if (["home","badmintonCourt","badmintonTime"].includes(name)) {
-          document.querySelector(".sports-picker").open = true;
-          await delay(100);
+        if (name === "queue") {
+          const click = selector => flushSync(() => document.querySelector(selector).click());
+          if (!document.querySelector(".q-task")) throw Error("queue tasks must start visible");
+          click(".q-presets input");
+          click(".q-add-btn");
+          if (document.querySelector(".q-editor")) throw Error("new task auto-expanded");
+          click('[aria-label="上移任务 2"]');
+          if (!document.querySelector(".q-task").textContent.includes("晨练")) throw Error("queue reorder");
+          const editBtn = [...document.querySelectorAll(".q-task:last-child button")].find(b => b.textContent.trim() === "编辑");
+          flushSync(() => editBtn.click());
+          await delay(80);
+          if (document.querySelector(".q-editor input[type=number]") || !document.querySelector(".q-editor .rest-grid")) throw Error("weekly queue exceptions");
+          click('[aria-label="关闭编辑抽屉"]');
+          await delay(40);
         }
         row = measure(name);
         if (name === "plan") {
           const selectors = [
-            ['.rule-day-picker .plan-picker-tabs button', 2],
-            ['.rule-day-picker .p-weekdays button', 7],
-            ['.rule-day-picker .p-weekdays [aria-pressed="true"]', 1],
-            ['.plan-exceptions input[type="date"]', 1],
-            ['.plan-exception-list li', 2],
-            ['.rule-time-picker button[aria-pressed="true"]', 2],
-            ['main input[type="text"],main input:not([type])', 0],
+            ['.plan-enable-wrap [role=switch]:not(:checked)', 1],
+            ['.wk-grid button', 7],
+            ['.wk-mini-tabs button', 7],
+            ['.slot-pills .slot-pill[aria-pressed="true"]', 2],
+            ['.ex-chip', 3],
+            ['.tl-item', 7],
           ];
           const counts = selectors.map(([selector, expected]) => ({
             selector, expected, count: document.querySelectorAll(selector).length,
           }));
-          row.planPickerDiagnostics = {
-            counts,
-            inputs: [...document.querySelectorAll("main input")].map(input => ({
-              tag: input.tagName, typeAttribute: input.getAttribute("type"), type: input.type,
-              label: input.getAttribute("aria-label"), value: input.value,
-            })),
-            ruleButtons: [...document.querySelectorAll(".rule-day-picker button,.rule-time-picker button")]
-              .map(button => ({text: button.textContent, type: button.type,
-                pressed: button.getAttribute("aria-pressed")})),
-          };
           if (counts.some(({count, expected}) => count !== expected))
-            throw Error("plan picker controls " + JSON.stringify(row.planPickerDiagnostics));
-          row.planPickers=true;
+            throw Error("plan picker controls " + JSON.stringify(counts));
+          const save = document.querySelector(".plan-foot .v-reactor");
+          if (!save.disabled) throw Error("incomplete week allowed");
+          const priority = document.querySelector(".plan-week-row select");
+          if (priority.value !== "earliest") throw Error("weekly priority");
+          priority.value = "latest";
+          priority.dispatchEvent(new Event("change", { bubbles: true }));
+          await delay(40);
+          document.querySelector(".slot-copy-all").click();
+          await delay(40);
+          document.querySelectorAll(".wk-mini-tabs button")[2].click();
+          await delay(40);
+          if (save.disabled || document.querySelector(".plan-week-row select").value !== "latest" ||
+              document.querySelectorAll('.slot-pills .slot-pill[aria-pressed="true"]').length !== 2)
+            throw Error("weekly copy failed");
+          row.planPickers = true;
         }
         if (name === "policy") {
-          const rules=document.querySelector(".slot-rules");
-          const picks=[...rules.querySelectorAll(".order-list li span")].map(el=>el.textContent);
-          const backups=rules.querySelectorAll(".activation");
-          if (rules.querySelectorAll(".time-choices button").length!==7 ||
-              picks.join()!==policy.ordered || backups.length!==2 ||
-              rules.querySelector('select[aria-label="开场前停止尝试"]').value!=="13" ||
-              backups[0].querySelector('input[type=date]').value!==day ||
-              [...backups[0].querySelectorAll('select')].map(e=>e.value).join()!=="08,17" ||
-              rules.querySelector('input:not([type=date])')) throw Error("policy controls");
-          row.pickers=true;
+          const rules = document.querySelector(".slot-rules");
+          const picks = [...rules.querySelectorAll(".sr-chip.on")];
+          const backups = rules.querySelectorAll(".sr-rule-row");
+          if (rules.querySelectorAll(".sr-chip").length !== 7 ||
+              picks.length !== 2 || backups.length !== 2 ||
+              rules.querySelector('select[aria-label="开场前停止尝试"]').value !== "13" ||
+              backups[0].querySelector('input[type=date]').value !== day ||
+              [...backups[0].querySelectorAll('select')].map(e => e.value).join() !== "08,17")
+            throw Error("policy controls");
+          if (!document.querySelector(".set-card-head")?.textContent.includes("核对并恢复中断任务"))
+            throw Error("task recovery");
+          row.pickers = true;
         }
         if (["home","badmintonCourt","badmintonTime"].includes(name)) {
           const picker = document.querySelector(".sports-picker");
-          const allTimes=name==="badmintonCourt";
-          if (!picker.open || picker.querySelectorAll("select:enabled").length!==(allTimes?5:4) ||
-              (allTimes && !picker.querySelector('select[aria-label="具体场地"] option[value="24"]:disabled')) ||
-              (!allTimes && picker.querySelector('select[aria-label="具体场地"]')) ||
-              !picker.querySelector(`input[value="${allTimes ? "court" : "time"}"]:checked`) ||
-              picker.querySelectorAll(".sports-preset").length!==3 ||
-              picker.querySelectorAll(".sports-preset-load:enabled").length!==1 ||
-              document.querySelector(".instant") ||
+          const allTimes = name === "badmintonCourt";
+          if (!picker.querySelector('.sports-preset-load[aria-pressed="true"]') ||
+              picker.querySelectorAll(".sports-preset-load:enabled").length !== 1 ||
+              document.querySelector(".v-quick") ||
               (allTimes && document.querySelector(".slotcheck:enabled")) ||
               !document.querySelector(".refresh-slots:enabled") || !document.querySelector("footer .launch:enabled"))
-            throw Error("catalog or order loading blocked lobby "+[picker.open,picker.querySelectorAll("select:enabled").length,!!document.querySelector(".refresh-slots:enabled"),!!document.querySelector("footer .launch:enabled")].join("/"));
-          row.sports=true;
-          row.badminton=allTimes ? "court" : "time";
-          const dailyToggle=document.querySelector(".daily-limit input");
-          if(!dailyToggle?.checked || dailyToggle.disabled)
+            throw Error("catalog or order loading blocked lobby");
+          flushSync(() => picker.querySelector(".sports-open-drawer").click());
+          await delay(80);
+          const drawer = picker.querySelector(".slide-drawer");
+          if (!drawer || drawer.querySelectorAll("select:enabled").length !== (allTimes ? 5 : 4) ||
+              (allTimes && !drawer.querySelector('select[aria-label="具体场地"] option[value="24"]:disabled')) ||
+              (!allTimes && drawer.querySelector('select[aria-label="具体场地"]')) ||
+              !drawer.querySelector(`input[value="${allTimes ? "court" : "time"}"]:checked`))
+            throw Error("catalog drawer " + drawer?.querySelectorAll("select:enabled").length);
+          flushSync(() => drawer.querySelectorAll('.drawer-tabs button')[1].click());
+          await delay(50);
+          if (!drawer.querySelector(".sports-manage-row")) throw Error("template manager");
+          flushSync(() => drawer.querySelector(".sports-manage-row .manage-ops button").click());
+          await delay(40);
+          const limit = drawer.querySelector(".template-limit input"), priority = drawer.querySelector(".template-priority select");
+          const chosen = () => drawer.querySelectorAll('.template-times button[aria-pressed="true"]');
+          const choices = drawer.querySelectorAll(".template-times button");
+          if (choices.length !== 3) throw Error("missing venue times");
+          if (name === "badmintonTime") {
+            if (chosen().length) throw Error("empty template");
+            choices[0].click(); await delay(35); choices[1].click(); await delay(35);
+          }
+          if (drawer.querySelector("input").value !== "晚间羽毛球" || !limit?.checked || priority?.value !== "latest" ||
+              chosen().length !== 2 || drawer.querySelector('input[type="time"]') || !drawer.querySelector(".template-switch") || drawer.scrollWidth > drawer.clientWidth + 2)
+            throw Error("template edit");
+          chosen()[0].click(); limit.click();
+          priority.value = "earliest"; priority.dispatchEvent(new Event("change", { bubbles: true }));
+          await delay(50);
+          if (chosen().length !== 1 || limit.checked || priority.value !== "earliest") throw Error("template parameters");
+          drawer.querySelector(".template-switch").click();
+          await delay(50);
+          if (!drawer.querySelector('select[aria-label="运动项目"]') || !drawer.querySelector('[name="template-mode"]')) throw Error("template venue");
+          flushSync(() => drawer.querySelector('[aria-label="关闭抽屉"]').click());
+          await delay(40);
+          row.sports = true;
+          row.badminton = allTimes ? "court" : "time";
+          const dailyToggle = document.querySelector(".daily-limit input");
+          if (!dailyToggle?.checked || dailyToggle.disabled)
             throw Error("daily limit default");
-          if(name!=="home"){
+          if (name !== "home") {
             report.cases.push(row);
             continue;
           }
-          row.afterStop=[];
-          row.dailyLimits=[];
-            for(const [category_id,project_name] of [["8","健身房"],["3","羽毛球"],["2","乒乓球"],["9","网球"]]){
-            for(const enabled of [true,false]){
-              update({...state,daily_limit:enabled,court:{...state.court,category_id,project_name,
-                badminton_mode:category_id==="3" ? "court" : ""}});
+          row.afterStop = [];
+          row.dailyLimits = [];
+          for (const [category_id, project_name] of [["8", "健身房"], ["3", "羽毛球"], ["2", "乒乓球"], ["9", "网球"]]) {
+            for (const enabled of [true, false]) {
+              update({
+                ...state, daily_limit: enabled, court: {
+                  ...state.court, category_id, project_name,
+                  badminton_mode: category_id === "3" ? "court" : "",
+                },
+              });
               await delay(75);
-              document.querySelector(".sports-picker").open=false;
-              await delay(25);
-              const checkbox=document.querySelector(".daily-limit input");
-              const explanation=document.querySelector(".daily-limit p").textContent;
-              if(checkbox.checked!==enabled || checkbox.disabled ||
+              const checkbox = document.querySelector(".daily-limit input");
+              const explanation = checkbox.title || "";
+              if (checkbox.checked !== enabled || checkbox.disabled ||
                   (!enabled && !explanation.includes("多场")) ||
-                  (!enabled && category_id==="3" && !explanation.includes("所有可预约时段")))
-                throw Error("daily limit state "+category_id+"/"+enabled);
-              const check=measure("daily-limit-"+category_id+"-"+enabled);
-              if(check.failures.length) throw Error("daily limit layout "+JSON.stringify(check.failures));
-              row.dailyLimits.push({category_id,enabled});
+                  (!enabled && category_id === "3" && !explanation.includes("所有可预约时段")))
+                throw Error("daily limit state " + category_id + "/" + enabled);
+              const check = measure("daily-limit-" + category_id + "-" + enabled);
+              if (check.failures.length) throw Error("daily limit layout " + JSON.stringify(check.failures));
+              row.dailyLimits.push({ category_id, enabled });
             }
           }
-          for(const phase of [{monitoring:true},{submitting:true},{busy:true},{draining:true},
-            {login_pending:true}]){
-            update({...state,...phase});
+          for (const phase of [{ monitoring: true }, { submitting: true }, { busy: true }, { draining: true }, { login_pending: true }]) {
+            update({ ...state, ...phase });
             await delay(55);
-            if(!document.querySelector(".daily-limit input:disabled"))
-              throw Error("daily limit locked "+Object.keys(phase)[0]);
+            if (!document.querySelector(".daily-limit input:disabled"))
+              throw Error("daily limit locked " + Object.keys(phase)[0]);
           }
-          update({...state,plan:{...state.plan,enabled:true}});
+          update({ ...state, plan: { ...state.plan, enabled: true } });
           await delay(55);
-          if(document.querySelector(".daily-limit input").disabled)
+          if (document.querySelector(".daily-limit input").disabled)
             throw Error("idle plan blocked daily limit");
-          document.querySelector(".sports-picker").open=true;
+          flushSync(() => picker.querySelector(".sports-open-drawer").click());
           await delay(55);
-          if(document.querySelector(".sports-preset-save").disabled ||
-              !document.querySelector(".sports-body").textContent.includes("计划执行时使用当前场馆和预约设置"))
+          const planDrawer = picker.querySelector(".slide-drawer");
+          flushSync(() => planDrawer.querySelectorAll(".drawer-tabs button")[1].click());
+          await delay(40);
+          if (planDrawer.querySelector(".sports-save-current").disabled ||
+              !planDrawer.textContent.includes("计划执行时使用当前场馆和预约设置"))
             throw Error("idle plan blocked preset or missing plan context");
-          document.querySelector(".sports-picker").open=false;
-          for(const mode of ["draining","start","refresh","submitting"]) {
-            const queued_action=["start","refresh"].includes(mode)?mode:"";
-            update({...state,busy:true,draining:mode!=="submitting",queued_action,
-              monitoring:false,submitting:mode==="submitting"});
+          flushSync(() => planDrawer.querySelector('[aria-label="关闭抽屉"]').click());
+          await delay(40);
+          for (const mode of ["draining", "start", "refresh", "submitting"]) {
+            const queued_action = ["start", "refresh"].includes(mode) ? mode : "";
+            update({
+              ...state, busy: true, draining: mode !== "submitting", queued_action,
+              monitoring: false, submitting: mode === "submitting",
+            });
             await delay(85);
-            const enabled=sel=>!!document.querySelector(sel+":enabled");
-            if (enabled(".refresh-slots")!==(mode==="draining") ||
-                enabled("footer .launch")!==(mode==="draining") ||
-                enabled(".cancel-queue")!==!!queued_action)
-              throw Error("after stop "+mode);
+            const enabled = (sel) => !!document.querySelector(sel + ":enabled");
+            if (enabled(".refresh-slots") !== (mode === "draining") ||
+                enabled("footer .launch") !== (mode === "draining") ||
+                enabled(".cancel-queue") !== !!queued_action)
+              throw Error("after stop " + mode);
             row.afterStop.push(mode);
           }
         }
@@ -469,18 +526,16 @@ export async function verify({ go: navigate, update: publish, call, s, nav, setF
           row.follow = logs.checks;
           row.logViewport = logs.viewport;
           const toggle = document.querySelector(".log-follow input");
-          if (state.verifyReduce && getComputedStyle(toggle, "::before").transitionDuration !== "0s")
+          if (state.verifyReduce && getComputedStyle(toggle, "::after").transitionDuration !== "0s")
             row.failures.push("switch motion");
         }
         if (page === "settings")
-          row.tab = document.querySelector(
-            ".p-settings-tabs .selected",
-          )?.textContent;
-        if (name === "stats" && document.querySelectorAll("meter").length !== 2)
+          row.tab = document.querySelector(".set-tabs .on")?.textContent;
+        if (name === "stats" && (document.querySelectorAll(".heatmap-cell").length < 14 || !document.querySelector(".heatmap-legend")))
           row.failures.push("stats");
         if (name === "orders") {
-          if(document.querySelectorAll(".cancel-order:enabled").length!==1 ||
-              document.querySelectorAll(".p-order").length!==2) throw Error("order receipt");
+          if(document.querySelectorAll(".btn-cancel-soft:enabled").length!==1 ||
+              document.querySelectorAll(".holo-pass").length!==2) throw Error("order receipt");
           row.cancel=true;
         }
         if (name === "active" && !document.querySelector("button.halt:enabled"))

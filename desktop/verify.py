@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-executable = root / "release" / "Windows" / "Fitness.exe"
+executable = root / "release" / (sys.argv[2] if len(sys.argv)>2 else "Windows") / "Fitness.exe"
 def run(scale):
     with tempfile.TemporaryDirectory(prefix="xmu-layout-",ignore_cleanup_errors=True) as folder:
         opts = '--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows'
@@ -48,6 +48,6 @@ for r in reports:
     assert [c['follow'] for c in r['cases'] if c['name']=='logs']==[['all','success','error']]*3
     assert all(len(c['logViewport'])==21 for c in r['cases'] if c['name']=='logs')
     assert {(c['width'],c['height']) for c in r['cases']}=={(660,620),(860,760),(1080,800)}
-    assert len({c['tab'] for c in r['cases'] if 'tab' in c})==4
+    assert len({c['tab'] for c in r['cases'] if 'tab' in c})==3
     assert [c['launchSetting'] for c in r['cases'] if c['name']=='account']==[['default-on','saved-off','restored-on','other-settings-unchanged']]*3
 assert reports[1]['dpr']>=1.49 and reports[1]['motion']=='none'

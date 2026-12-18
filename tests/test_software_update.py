@@ -1,4 +1,12 @@
+import hashlib
+import io
+from pathlib import Path
+import tempfile
 import unittest
+import zipfile
+from unittest.mock import Mock
+from software_update import unpack_windows
+from update_install import replace_installation
 from unittest.mock import patch
 
 from software_update import PACKAGE, REPO, UpdateCheck
@@ -27,3 +35,49 @@ class UpdateTests(unittest.TestCase):
             self.assertNotIn("available", check.state)
             with self.assertRaises(ValueError):
                 check.download()
+
+    @patch("software_update.webbrowser.open", return_value=True)
+    def test_latest_without_check(self, browser):
+        UpdateCheck("1.0.0").releases()
+        browser.assert_called_once_with(f"https://github.com/{REPO}/releases/latest")
+
+    @patch("software_update.requests.get")
+    def test_verified_package_and_rollback(self, get):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = io.BytesIO()
+            with zipfile.ZipFile(payload, "w") as z:
+                for name in ("Fitness.exe", "runtime/python/python.exe", "runtime/desktop_bridge.py", "runtime/VERSION"):
+                    z.writestr("XMU-Fit/" + name, "2.0.0")
+            data = payload.getvalue()
+            check = UpdateCheck("1.1.3")
+            get.return_value.text = "0" * 64
+            get.return_value.__enter__.return_value.iter_content.return_value = [data]
+            check._prepare("2.0.0", root)
+            self.assertIn("校验失败", check.state["message"])
+            self.assertFalse(list(root.iterdir()))
+            get.return_value.text = hashlib.sha256(data).hexdigest()
+            with patch("software_update.sys.platform", "win32"), patch("software_update.shutil.copytree"):
+                check._prepare("2.0.0", root)
+            self.assertEqual(check.state.get("ready"), "2.0.0", check.state)
+            exe = root / "Fitness.exe"
+            exe.write_text("old")
+            (root / "runtime").mkdir()
+            with self.assertRaises(OSError):
+                replace_installation(check.stage, Mock(side_effect=OSError("failed launch")))
+            self.assertEqual(exe.read_text(), "old")
+            (check.stage / "previous").rmdir()
+            launch = Mock()
+            replace_installation(check.stage, launch)
+            launch.assert_called_once_with(root)
+            self.assertEqual(exe.read_text(), "2.0.0")
+            self.assertEqual((check.stage / "previous/Fitness.exe").read_text(), "old")
+
+    def test_reject_escaping_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / "update.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("XMU-Fit/runtime/../../bad", "bad")
+            with self.assertRaises(ValueError):
+                unpack_windows(archive, "2.0.0")
+            self.assertFalse((Path(folder) / "bad").exists())

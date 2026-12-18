@@ -94,15 +94,12 @@ class DesktopFeatures:
         self.stats_view=StatsView(pages["数据统计"],self.get_store,lambda:getattr(app.client,"account",""),app.background)
         self.stats_view.pack(fill="both",expand=True)
         from reminders import ReminderService
-        from reminders_view import ReminderView
         self.reminders=ReminderService(data_root()/"reminders.sqlite3")
         self.reminders.extra_sender=self.extra_reminder
         self.reminders.channel_enabled=self.reminder_channel_enabled
         self.reminders.booking_factory=self.new_reminder_booking
         self.reminders.account_provider=self.reminder_account
         self.channel_hub.set_reminder_guards(self.reminders.delivery_guard,self.reminders.local_delivery_guard)
-        ReminderView(pages["系统设置"],self.reminders).pack(fill="x",padx=12,pady=12)
-        self.last_reminder=0
         ttk.Button(pages["运行日志"], text="打开运行日志 / 成功记录 / 异常", command=app.show_logs).pack(anchor="w", padx=16, pady=16)
         try:
             from orders_view import OrdersView
@@ -125,7 +122,7 @@ class DesktopFeatures:
             return "自动预约监控中"
         if app.submitting:
             return "预约或取消操作处理中"
-        if self.plan.enabled and not app.test_mode:
+        if self.plan.enabled:
             upcoming = self.pending_plan()
             if upcoming:
                 when, _ = upcoming
@@ -202,7 +199,7 @@ class DesktopFeatures:
             self.resume_paused()
             return
         if self.app.monitoring and self.paused_run is None:
-            self.paused_run=dict(account=getattr(self.app.client,'account',None),dates=list(self.app.target_dates),completed=set(self.app.completed_dates),stopped=set(self.stopped),deadline=self.app.run_deadline,mode=self.app.task_mode)
+            self.paused_run=dict(account=getattr(self.app.client,'account',None),dates=list(self.app.target_dates),completed=set(self.app.completed_dates),stopped=set(self.stopped),deadline=self.app.run_deadline,mode=self.app.task_mode,test_run=self.app._run_test_minutes is not None,scheduled_rule=self.app.scheduled_rule)
         self._reminder_session=None
         self.app.stop(manual=False)
         if self.app.submitting:
@@ -217,11 +214,14 @@ class DesktopFeatures:
     def resume_paused(self):
         saved=self.paused_run;app=self.app
         if not saved:return False
+        if saved.get("test_run") and not app.test_mode:return False
         self.paused_run=None
+        if not self.plan.enabled and saved.get("mode") == "scheduled":return False
+        if self.plan.enabled and saved.get("mode") != "scheduled":return False
         if not app.client or saved['account']!=getattr(app.client,'account',None):return False
         if any(day<now().date().isoformat() for day in saved['dates']):return False
         if app.run_deadline and now()>app.run_deadline:return False
-        app.date.set(saved['dates'][0]);app.both_days.set(len(saved['dates'])>1);app.start(context={"deadline":saved.get('deadline'),"mode":saved.get('mode','monitor')})
+        self.start_saved(saved, saved["dates"], saved.get("deadline"))
         if app.monitoring:
             app.target_dates=saved['dates'];app.completed_dates.update(saved['completed']);self.stopped.update(saved['stopped'])
             return True
@@ -335,7 +335,8 @@ class DesktopFeatures:
                 if value not in ("0","1"): raise ValueError()
                 exceptions[day]=value=="1"
         exceptions={**{key:value for key,value in self.plan.exceptions.items() if isinstance(value,dict)},**exceptions}
-        return Plan(dict(enabled=True,mode=self.mode.get(),once=self.once.get(),weekdays=weekdays,open_time=self.open_time.get(),entry_offset=offset,preflight_minutes=preflight,exceptions=exceptions,weekly_rules=self.plan.weekly_rules))
+        return Plan(dict(enabled=True,mode=self.mode.get(),once=self.once.get(),weekdays=weekdays,open_time=self.open_time.get(),entry_offset=offset,preflight_minutes=preflight,exceptions=exceptions,weekly_rules=self.plan.weekly_rules,
+                         weekly_priority=self.plan.weekly_priority))
 
     def save_day_rule(self):
         from datetime import datetime
@@ -351,9 +352,25 @@ class DesktopFeatures:
             self.app.persist();self.plan_status.set("该入场日规则已保存")
         except ValueError:self.plan_status.set("日期或时段格式错误")
 
-    def restore(self):
+    def start_saved(self, saved, dates, deadline):
+        context = dict(deadline=deadline, mode=saved.get("mode", "monitor"))
+        if context["mode"] == "scheduled":
+            entry = dates[0]
+            rule = saved.get("scheduled_rule") or self.execution_rule(self.plan, entry)
+            context.update(entry=entry, rules=rule)
+        else:
+            self.day_times.update(saved.get("day_times", {}))
+            self.app.date.set(dates[0])
+            self.app.both_days.set(len(dates) > 1)
+        self.app.start(context=context)
+
+    def restore(self, *, automatic=False):
         saved=self.app.storage_load("task_snapshot");app=self.app
-        if saved.get('mode') == 'test':
+        if automatic and not self.plan.enabled and saved.get("mode") == "scheduled":
+            return
+        if automatic and self.plan.enabled and saved.get("mode") != "scheduled":
+            return
+        if saved.get('test_run') or saved.get('mode') == 'test':
             self.plan_status.set('上次为测试预约，请手动开始新任务');return
         if saved.get("stopped") or not saved.get("dates"):
             self.plan_status.set("没有可恢复任务，手动停止的任务不会恢复");return
@@ -364,33 +381,65 @@ class DesktopFeatures:
         from datetime import datetime
         deadline=datetime.fromisoformat(saved['deadline']) if saved.get('deadline') else None
         if deadline and now()>deadline:self.plan_status.set("原计划允许窗口已过期");return
-        self.day_times.update(saved.get("day_times",{}))
-        app.date.set(dates[0]);app.both_days.set(len(dates)>1);app.start(context={"deadline":deadline,"mode":saved.get('mode','monitor')})
+        self.start_saved(saved, dates, deadline)
         if app.monitoring:
             app.target_dates=dates
             self.stopped.update(saved.get("stopped_dates",[]))
             app.completed_dates.update(saved.get("completed_dates",[]))
             self.snapshot()
 
-    def enable_plan(self):
+    def save_disabled_plan(self, candidate):
+        candidate.enabled = False
+        candidate.authorized_at = None
+        self.plan = candidate
+        self.app.persist()
+        self.preview_plan(candidate)
+        self.plan_status.set("计划已保存，当前关闭")
+        self.sync_runtime()
+
+    def enable_plan(self, candidate=None):
         try:
-            self.plan=self.read_plan(); self.plan.authorized_at=now().isoformat(); self.app.persist(); self.preview_plan();self.sync_runtime()
+            self.plan = candidate if candidate is not None else self.read_plan()
+            self.plan.enabled = True
+            self.plan.authorized_at = now().isoformat()
+            self.plan_status.set("计划已开启")
+            self.app.persist()
+            self.preview_plan(self.plan)
+            self.sync_runtime()
         except (ValueError, TypeError): self.plan_status.set("请检查时间、星期、例外与预检时间格式")
 
     def disable_plan(self):
-        self.plan.enabled=False; self.app.persist(); self.plan_status.set("计划已关闭");self.sync_runtime()
+        self.plan.enabled = False
+        self.plan.authorized_at = None
+        self.app.persist()
+        self.plan_status.set("计划已关闭")
+        self.sync_runtime()
 
-    def preview_plan(self):
+    def execution_rule(self, plan, entry):
+        # Legacy plans without independent slots inherit the lobby for that date.
+        rule = plan.rules_for(entry)
+        if "times" in rule and "priority" in rule:
+            return dict(rule, times=sorted(rule["times"]), explicit_priority=True)
+        lobby = {} if self.shared_times.get() else self.day_times.get(entry, {})
+        times = rule.get("times", lobby.get("times", self.app.selection.times))
+        priority = rule.get("priority", lobby.get("priority", self.app.selected_priority()))
+        return dict(rule, times=sorted(times), priority=priority, explicit_priority="priority" in rule)
+
+    def preview_plan(self, candidate=None):
         try:
-            plan=self.read_plan()
-            lines=[f"{when:%Y-%m-%d %H:%M} 开始 → 入场 {entry} · {', '.join(plan.rules_for(entry).get('times',sorted(self.app.selection.times)))} · {plan.rules_for(entry).get('priority',self.app.selection.priority)}" for when,entry in plan.occurrences()]
+            plan = candidate if candidate is not None else self.read_plan()
+            lines = []
+            for when, entry in plan.occurrences():
+                rule = self.execution_rule(plan, entry)
+                times = ", ".join(rule["times"]) or ("按场地预约" if self.app.badminton_mode() == "court" else "未选择时段")
+                lines.append(f"{when:%Y-%m-%d %H:%M} 开始 → 入场 {entry} · {times} · {rule['priority']}")
             self.preview.configure(state="normal"); self.preview.delete("1.0","end"); self.preview.insert("1.0","\n".join(lines) or "未来七天无计划"); self.preview.configure(state="disabled")
         except (ValueError,TypeError): self.plan_status.set("计划格式错误")
 
     def _build_settings(self,page):
         box=ttk.LabelFrame(page,text="时段策略与通知",padding=12); box.pack(fill="x",padx=12,pady=12)
         self.notifications=tk.BooleanVar(value=self.app.settings.get("notifications_enabled",True))
-        ttk.Checkbutton(box,text="启用飞书渠道（成功、所选异常与健身提醒）",variable=self.notifications,command=self.notification_master_changed).pack(anchor="w")
+        ttk.Checkbutton(box,text="启用飞书渠道（成功与所选异常）",variable=self.notifications,command=self.notification_master_changed).pack(anchor="w")
         ttk.Button(box,text="发送飞书测试消息",command=self.test_notice).pack(anchor="w",pady=4)
         self.prewarm=tk.BooleanVar(value=self.app.settings.get("prewarm",True))
         ttk.Checkbutton(box,text="提前加载本地验证码模型（可关闭）",variable=self.prewarm,command=self.app.persist).pack(anchor="w")
@@ -586,6 +635,11 @@ class DesktopFeatures:
 
     def sync_runtime(self):
         if not self.app.runtime:return
+        tasks = getattr(self.app, "booking_queue", None)
+        if tasks and tasks.occupied:
+            paused = tasks.engine.paused and not tasks.runner.busy
+            self.app.runtime.set_active(not paused, "多任务预约已暂停" if paused else "多任务预约运行中")
+            return
         pending=self.pending_plan()
         active=self.app.monitoring or self.app.submitting
         summary='；'.join(f"{day} {'已完成' if day in self.app.completed_dates else '已停止' if day in self.stopped else '监控中'}" for day in self.app.target_dates) if active else ''
@@ -618,6 +672,7 @@ class DesktopFeatures:
             self.get_store().task(getattr(self.app.client,"account",""),day,state,mode=self.app.task_mode,wait_seconds=time.monotonic()-self.app.task_started if state=="success" else None)
 
     def roll_dates(self):
+        if self.app.task_mode == "scheduled":return
         if not self.continuous.get() or not self.app.both_days.get():return
         today=now().date()
         new=[today.isoformat(),(today+timedelta(days=1)).isoformat()]
@@ -627,7 +682,7 @@ class DesktopFeatures:
         self.snapshot()
 
     def snapshot(self,stopped=False):
-        self.app.storage_save("task_snapshot",dict(stopped=stopped,account=getattr(self.app.client,"account",""),dates=self.app.target_dates,day_times=self.day_times,stopped_dates=sorted(self.stopped),completed_dates=sorted(self.app.completed_dates),completed_plans=sorted(self.completed_plans),deadline=self.app.run_deadline.isoformat() if self.app.run_deadline else None,mode=self.app.task_mode))
+        self.app.storage_save("task_snapshot",dict(stopped=stopped,account=getattr(self.app.client,"account",""),dates=self.app.target_dates,day_times=self.day_times,stopped_dates=sorted(self.stopped),completed_dates=sorted(self.app.completed_dates),completed_plans=sorted(self.completed_plans),deadline=self.app.run_deadline.isoformat() if self.app.run_deadline else None,mode=self.app.task_mode,test_run=self.app._run_test_minutes is not None,scheduled_rule=self.app.scheduled_rule))
 
     def tick(self):
         app=self.app
@@ -642,7 +697,7 @@ class DesktopFeatures:
         if self.channel_hub.settings['windows'] and app.runtime and not self.windows_ready:
             self.prepare_channels()
         if not app.test_mode and self.auto_resume.get() and not self.recovery_attempted and app.client and not app.busy and not app.monitoring:
-            self.recovery_attempted=True;self.restore()
+            self.recovery_attempted=True;self.restore(automatic=True)
         while not self.reconciliations.empty():
             account,result=self.reconciliations.get_nowait()
             if account==getattr(app.client,'account',None):self.apply_reconciliation(result)
@@ -670,12 +725,7 @@ class DesktopFeatures:
             client=app.client
             progress=app.monitor_progress(generation,client,app.cancel_event)
             app.work(lambda:self.validate_client(client,progress=progress),validated)
-        if app.client and time.monotonic()-self.last_reminder>=60:
-            self.last_reminder=time.monotonic()
-            self.reminders.check_async(app.client,hook=app.hook.get().strip(),secret=app.secret.get().strip())
-        for text in self.reminders.desktop_events(getattr(app.client,"account","")):
-            app.status.set(text)
-        if self.plan.enabled and not app.test_mode and not app.monitoring and not app.busy and not app.submitting and app.client:
+        if self.plan.enabled and not app.monitoring and not app.busy and not app.submitting and app.client:
             upcoming=self.plan.next(completed=self.completed_plans)
             if upcoming and upcoming[0].isoformat() not in self.preflight_done and now() >= upcoming[0]-timedelta(minutes=self.plan.preflight_minutes):
                 key=upcoming[0].isoformat()
@@ -696,8 +746,7 @@ class DesktopFeatures:
             if due:
                 key,entry=due
                 # The public start path performs local checks; real Booking start also reconciles official orders.
-                app.date.set(entry); app.both_days.set(False)
-                rules=self.plan.rules_for(entry)
+                rules = self.execution_rule(self.plan, entry)
                 if rules.get("rest") or ("times" in rules and not rules["times"] and app.badminton_mode() != "court"):
                     self.completed_plans.add(key)
                     self.persist_plan_completion()
@@ -706,10 +755,8 @@ class DesktopFeatures:
                     self.timer=app.after(1000,self.tick)
                     self.sync_runtime()
                     return
-                if "times" in rules:
-                    self.day_times[entry]={"times":list(rules["times"]),"priority":rules.get("priority","latest")}
-                    app.selection.times=set(rules["times"])
-                app.start(context={"deadline":__import__('datetime').datetime.fromisoformat(key)+PLAN_RUN_LIMIT,"mode":"scheduled"})
+                app.start(context={"deadline": __import__("datetime").datetime.fromisoformat(key) + PLAN_RUN_LIMIT,
+                                   "mode": "scheduled", "entry": entry, "rules": rules})
                 if app.monitoring:
                     self.completed_plans.add(key); self.persist_plan_completion()
             upcoming=self.plan.next(completed=self.completed_plans)

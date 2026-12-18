@@ -7,9 +7,14 @@ from datetime import date, timedelta
 import hashlib
 import hmac
 import os
+import re
 
 MAIN_SPORTS = ("健身房", "羽毛球", "乒乓球", "网球")
 from sports_catalog import Catalog, CatalogError, read_cancel_target, cancel
+
+
+CLOCK = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]"
+TIME_RANGE = re.compile(f"{CLOCK}-{CLOCK}")
 
 
 def pick(rows, key, value):
@@ -71,21 +76,24 @@ class SportsDesk:
             venue = pick(d.get("venues",[]),"venue_id",key)
             d.update(venue_id=key,areas=[])
             load = lambda: {"areas":api.areas(venue)}
+        elif action == "catalog_template_times":
+            key = request.get("id")
+            item = self._saved().get(key) if isinstance(key, str) else None
+            if not item:
+                raise ValueError("模板已失效，请重新打开")
+            court = dict(item["court"])
+            d["preview"] = {"id": key, "times": []}
+            def load():
+                areas = api.areas(court)
+                times = {t for area in areas
+                         if is_badminton(court) or area["area_id"] == court["area_id"]
+                         for t in area["times"] if TIME_RANGE.fullmatch(t)}
+                return {"preview": {"id": key, "times": sorted(times)}}
         elif action == "catalog_apply":
-            venue = pick(d.get("venues",[]),"venue_id",d.get("venue_id"))
-            mode = request.get("badminton_mode","time") if is_badminton(venue) else ""
-            if is_badminton(venue) and mode not in ("time","court"):
-                raise ValueError("请选择羽毛球预约方式")
-            areas = d.get("areas",[])
-            if mode == "time" and not request.get("area_id"):
-                area = next((r for r in areas if r["has_free_slots"]), None)
-            else:
-                area = pick(areas,"area_id",request.get("area_id"))
-            if venue.get("paid") or not area or not area["has_free_slots"]:
-                raise ValueError("该场地未返回免费时段")
-            court = {**venue,**area}
-            if mode:
-                court["badminton_mode"] = mode
+            court = self._catalog_court(request)
+            mode = badminton_mode(court)
+            if "title" in request:
+                return self.template("template_create", request, court=court)
             if (any(client.court[k]!=court[k] for k in ("stadium_id","venue_id","area_id","category_id","user_range"))
                     or badminton_mode(client.court)!=mode):
                 self._apply(court)
@@ -106,11 +114,75 @@ class SportsDesk:
             d["loading"]=False
             raise ValueError("请等待上一项操作结束")
 
-    def _apply(self, court, preset=None):
+    def _catalog_court(self, request):
+        d = self.directory
+        venue = pick(d.get("venues",[]),"venue_id",d.get("venue_id"))
+        mode = request.get("badminton_mode","time") if is_badminton(venue) else ""
+        if is_badminton(venue) and mode not in ("time","court"):
+            raise ValueError("请选择羽毛球预约方式")
+        areas = d.get("areas",[])
+        if mode == "time" and not request.get("area_id"):
+            area = next((r for r in areas if r["has_free_slots"]), None)
+        else:
+            area = pick(areas,"area_id",request.get("area_id"))
+        if venue.get("paid") or not area or not area["has_free_slots"]:
+            raise ValueError("该场地未返回免费时段")
+        court = {**venue, "area_id": area["area_id"], "name": area["name"]}
+        if mode:
+            court["badminton_mode"] = mode
+        return court
+
+    def _limit(self, court):
+        limits = self.app.settings.get("daily_limits", {})
+        return limits.get(str(court["category_id"]), True) is not False
+
+    def _edited_court(self, original, choice):
+        if choice is None:
+            return original
+        if not isinstance(choice, dict):
+            raise ValueError("请选择有效的场馆")
+        if set(choice) == {"badminton_mode"} and is_badminton(original):
+            if choice["badminton_mode"] not in ("time", "court"):
+                raise ValueError("请选择羽毛球预约方式")
+            return {**original, **choice}
+        ids = ("category_id", "stadium_id", "venue_id")
+        if any(not self.directory.get(k) or choice.get(k) != self.directory[k] for k in ids):
+            raise ValueError("场馆目录已变化，请重新选择")
+        return self._catalog_court(choice)
+
+    def _edit_template(self, item, request):
+        court = self._edited_court(item["court"], request.get("court"))
+        priority = request.get("priority")
+        times = request.get("times")
+        limit = request.get("daily_limit")
+        if priority not in ("earliest", "latest") or type(limit) is not bool:
+            raise ValueError("请检查时段优先级和每日预约限制")
+        if not isinstance(times, list) or any(
+                not isinstance(t, str) or not TIME_RANGE.fullmatch(t) or t[:5] >= t[6:] for t in times):
+            raise ValueError("时段应为 HH:MM-HH:MM，结束时间须晚于开始时间")
+        item["daily_limit"] = limit
+        times = sorted(set(times)) if badminton_mode(court) != "court" else []
+        # Preserve separate day selections on edits to just the name or limit.
+        if not item["shared"] and court == item["court"]:
+            previous = sorted({t for day in item["days"] for t in day["times"]})
+            first = next((day for day in item["days"] if day["times"]), item["base"])
+            if times == previous and priority == first["priority"]:
+                return
+        base = dict(times=times, priority=priority)
+        item.update(court=court, shared=True, base=base, days=[deepcopy(base), deepcopy(base)],
+                    priority_label="较早优先" if priority == "earliest" else "较晚优先")
+
+    def _apply(self, court, preset=None, template=None):
+        wanted = self.app.date.get()
         a, client = self.app, self.client
         f = a.features
         a.stop(manual=True, pause_plan=False)
         client.use_court(court)
+        if template:
+            preset["court"] = dict(client.court)
+            if "daily_limit" in preset:
+                limits = a.settings.get("daily_limits", {})
+                a.settings["daily_limits"] = {**limits, client.court["category_id"]: preset["daily_limit"]}
         a.settings["court"]=dict(client.court)
         a.settings["selection_account"]=client.account
         a.settings.pop("single_date",None)
@@ -127,19 +199,26 @@ class SportsDesk:
         a.storage_save("task_snapshot",dict(stopped=True,dates=[],account=client.account))
         if preset:
             days = self._days()
-            a.both_days.set(preset["both"])
-            a.date.set(days[preset["offset"]])
-            a.poll_seconds = preset["interval"]
-            a.poll_seconds_var.set(str(a.poll_seconds))
+            if template:
+                a.date.set(wanted)
+            else:
+                a.both_days.set(preset["both"])
+                a.date.set(days[preset["offset"]])
+                a.poll_seconds = preset["interval"]
+                a.poll_seconds_var.set(str(a.poll_seconds))
             f.shared_times.set(preset["shared"])
-            f.tomorrow_first.set(preset["tomorrow_first"])
+            if not template:
+                f.tomorrow_first.set(preset["tomorrow_first"])
             a.selection.times=set(preset["base"]["times"])
             a.selection.priority=preset["base"]["priority"]
             a.priority_var.set(preset["priority_label"])
             f.day_times.update(dict(zip(days,deepcopy(preset["days"]))))
             a.remember_selection()
             self.directory={}
-        a.persist()
+        if template:
+            self._store(*template)
+        else:
+            a.persist()
         a.render()
 
     @staticmethod
@@ -152,6 +231,112 @@ class SportsDesk:
         if not isinstance(owner,str) or not owner:
             return {}
         return self.app.settings.get("sports_presets",{}).get(owner,{})
+
+    @staticmethod
+    def _place(court):
+        return "任意场地" if badminton_mode(court)=="time" else court["name"]
+
+    def templates(self):
+        saved = self._saved()
+        active = self.app.settings.get("active_templates", {}).get(getattr(self.client, "account", ""))
+        rows = []
+        for key, item in saved.items():
+            court = item["court"]
+            choices = [item["base"]] if item["shared"] else item["days"]
+            summary = "任意时段" if badminton_mode(court)=="court" else "；".join(
+                ("" if item["shared"] else ("今天 ", "明天 ")[i]) +
+                ("、".join(row["times"]) + (" · 较早优先" if row["priority"]=="earliest" else " · 较晚优先")
+                 if row["times"] else "未选时段") for i, row in enumerate(choices))
+            public = {k: court.get(k, "") for k in ("category_id", "stadium_id", "venue_id", "area_id",
+                                                     "campus", "project_name", "stadium_name", "name")}
+            public["badminton_mode"] = badminton_mode(court)
+            rows.append(dict(id=key, title=item["title"], sport=court.get("project_name", ""),
+                             court=public, separate=not item["shared"], daily_limit=item.get("daily_limit", self._limit(court)),
+                             detail=" · ".join(filter(None, (court.get("campus"), court["stadium_name"], self._place(court)))),
+                             times=sorted({t for row in choices for t in row["times"]}),
+                             priority=next((r["priority"] for r in choices if r["times"]),item["base"]["priority"]),
+                             any_time=badminton_mode(court)=="court", summary=summary, active=active==key and court==self.client.court))
+        return rows
+
+    def _capture(self, court, title, fresh=False):
+        a = self.app
+        f = a.features
+        base = dict(times=[] if fresh else sorted(a.selection.times), priority=a.selection.priority)
+        shared = fresh or f.shared_times.get()
+        days = [deepcopy(base if shared else f.day_times.get(day, base)) for day in self._days()]
+        return dict(court=dict(court), title=title, base=base, days=days, shared=shared,
+                    daily_limit=self._limit(court), priority_label=a.priority_var.get())
+
+    def _store(self, saved, active=None):
+        a = self.app
+        previous = a.settings.get("sports_presets", {})
+        selected = a.settings.get("active_templates", {})
+        account = self.client.account
+        a.settings["sports_presets"] = {**previous, account: saved}
+        if active is not None:
+            a.settings["active_templates"] = {**selected, account: active}
+        try:
+            a.persist()
+        except Exception:
+            a.settings.update(sports_presets=previous, active_templates=selected)
+            raise
+
+    def template(self, action, request, *, court=None):
+        self.sync()
+        a = self.app
+        if (not self.client or a.monitoring or a.busy or a.submitting or a.login_process
+                or a.draining or self.directory.get("loading")):
+            raise ValueError("请先登录并等待当前任务结束")
+        saved = deepcopy(self._saved())
+        key = request.get("id")
+        title = request.get("title", "")
+        if action not in ("template_load", "template_delete"):
+            if not isinstance(title, str) or not 1 <= len(title.strip()) <= 32:
+                raise ValueError("请输入 1 至 32 个字符的模板名称")
+            title = title.strip()
+            if any(v["title"]==title and (k!=key or action not in ("template_edit", "template_update"))
+                   for k,v in saved.items()):
+                raise ValueError("已有同名模板，请换一个名称")
+        if action=="template_create":
+            key = os.urandom(12).hex()
+            saved[key] = self._capture(court or self.client.court, title, fresh=court is not None and court!=self.client.court)
+            if court is None:
+                self._store(saved, key)
+                return
+        elif not isinstance(key, str) or key not in saved:
+            raise ValueError("模板已变更，请重新选择")
+        elif action=="template_delete":
+            del saved[key]
+            self._store(saved)
+            return
+        elif action=="template_copy":
+            saved[os.urandom(12).hex()] = dict(saved[key], title=title)
+            self._store(saved)
+            return
+        elif action=="template_edit":
+            saved[key] = dict(saved[key], title=title)
+            if any(k in request for k in ("times", "priority", "daily_limit", "court")):
+                self._edit_template(saved[key], request)
+            self._store(saved)
+            return
+        elif action=="template_update":
+            if not any(row["id"]==key and row["active"] for row in self.templates()):
+                raise ValueError("请先在大厅选择该模板，再保存更改")
+            saved[key] = self._capture(self.client.court, title)
+            self._store(saved, key)
+            return
+        elif action!="template_load":
+            raise ValueError("不支持的模板操作")
+        item = saved[key]
+        wanted = a.date.get()
+        self._apply(item["court"], item, template=(saved,key))
+        def loaded(slots, error):
+            a.refreshed(slots, error)
+            if not error and wanted and not a.both_days.get() and a.date.get()!=wanted:
+                a.date.set(wanted)
+                a.render()
+                a.status.set("所选日期暂无场次")
+        a.refresh(loaded)
 
     def presets(self):
         saved=self._saved()

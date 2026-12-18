@@ -46,7 +46,7 @@ class BookingTestMode:
     def _persist(self, account):
         self.save('booking-test-' + account, {'entries': deepcopy(self._rows(account))})
 
-    def register(self, client, slot, minutes=3, token=None):
+    def register(self, client, slot, minutes=1, token=None):
         """Caller invokes only for successes of a run armed in test mode."""
         delay = parse_test_minutes(minutes)
         if not getattr(slot, '_confirmed', False):
@@ -80,7 +80,7 @@ class BookingTestMode:
             logger.info("测试预约已登记 sport=%s date=%s time=%s delay_minutes=%s", slot.project, slot.date, slot.time, delay)
             return True
 
-    def capture(self, client, slot, delay_minutes=3):
+    def capture(self, client, slot, delay_minutes=1):
         return self.register(client, slot, delay_minutes)
 
     def snapshot(self, account):
@@ -88,6 +88,7 @@ class BookingTestMode:
             rows = self._rows(account) if account else []
             pending = [r for r in rows if r.get('state') != 'done']
             attention = any(r.get('state') in ('attention','submitted') for r in pending)
+            pending.sort(key=lambda r: r["due_at"], reverse=True)
             status = pending[-1]['message'] if pending else ''
             if pending and pending[-1].get('state') == 'waiting':
                 from datetime import datetime, timezone, timedelta
@@ -138,7 +139,7 @@ class BookingTestMode:
             collected.extend(rows)
         raise ValueError('官方分页不全，测试预约未提交')
 
-    def prepare(self, client, slot, minutes=3, cancel_event=None):
+    def prepare(self, client, slot, minutes=1, cancel_event=None):
         delay = parse_test_minutes(minutes)
         if not _free(slot.price):
             raise ValueError('测试模式仅支持免费预约')

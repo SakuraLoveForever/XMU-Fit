@@ -46,7 +46,7 @@ class LaunchTests(unittest.TestCase):
         import time
         fake = self.app.client
         data = {"session": {"sid":"isolated", "uid":"offline"},
-                "settings":{"notifications_enabled":False}}
+                "settings":{"notifications_enabled":False, "monitor_start":"00:00"}}
         with patch.object(gui.gui, "load", side_effect=lambda key:data.get(key, {})), \
              patch.object(gui.gui, "Booking", return_value=fake), \
              patch("requests.sessions.Session.request", side_effect=AssertionError("HTTP forbidden")):

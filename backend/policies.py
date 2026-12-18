@@ -35,10 +35,10 @@ class SlotPolicy:
                 return False
         return True
 
-    def choose(self, slots, day, times, priority="latest", moment=None):
+    def choose(self, slots, day, times, priority="latest", moment=None, *, use_order=True):
         candidates = [s for s in slots if s.date == day and s.time in times
                       and s.remaining > 0 and self.allows(s, moment)]
-        if self.ordered:
+        if use_order and self.ordered:
             rank = {value: i for i, value in enumerate(self.ordered)}
             return min(candidates, key=lambda s: (rank.get(s.time, len(rank)), s.time), default=None)
         return (min if priority == "earliest" else max)(candidates, key=lambda s: s.time, default=None)

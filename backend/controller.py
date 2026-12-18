@@ -12,13 +12,54 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parent
 PLAN_FIELDS = ('mode','once','open_time','weekdays','offset','preflight','exceptions')
 SETTING_FIELDS = ('notifications','prewarm','stats_enabled','continuous','tomorrow_first','shared_times','auto_resume','ordered','cutoff','activated')
 
 
+def apply_weekly_rules(plan, raw, *, court):
+    """The new form submits a complete zero-based map, unlike legacy day_rule."""
+    if plan.weekly_priority is not None and plan.weekly_priority not in ("latest", "earliest"):
+        raise ValueError("请选择全周抢场优先级")
+    if not isinstance(raw, dict):
+        raise ValueError("每周时段规则格式错误")
+    rules = {}
+    for key, rule in raw.items():
+        if key not in ("0", "1", "2", "3", "4", "5", "6") or not isinstance(rule, dict):
+            raise ValueError("入场星期或时段规则格式错误")
+        times = rule.get("times")
+        priority = plan.weekly_priority or rule.get("priority")
+        if not isinstance(times, list) or priority not in ("latest", "earliest"):
+            raise ValueError("请检查每周时段与优先级")
+        for slot in times:
+            try:
+                if not isinstance(slot, str) or len(slot) != 11:
+                    raise ValueError()
+                start, end = slot.split("-")
+                if datetime.strptime(start, "%H:%M") >= datetime.strptime(end, "%H:%M"):
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("时段应为 HH:MM-HH:MM，且结束时间晚于开始时间") from None
+        rules[key] = dict(times=list(dict.fromkeys(times)), priority=priority)
+    if not plan.weekdays:
+        raise ValueError("请至少选择一个入场星期")
+    for day in plan.weekdays:
+        if str(day) not in rules or (not court and not rules[str(day)]["times"]):
+            raise ValueError(f"请为星期{'一二三四五六日'[day]}选择至少一个入场时段")
+    plan.weekly_rules = {str(day): rules[str(day)] for day in plan.weekdays}
+    if not court:
+        for entry in plan.exceptions:
+            resolved = plan.rules_for(entry)
+            inactive = date.fromisoformat(entry).weekday() not in plan.weekdays
+            if not resolved.get("rest", inactive) and not resolved.get("times"):
+                raise ValueError(f"日期例外 {entry} 已开启，请为该入场日设置时段")
+
+
 class Bridge:
+    tasks = None
+
     def __init__(self, offline=False):
         self.offline = offline
         from software_update import UpdateCheck
@@ -27,6 +68,7 @@ class Bridge:
         self.page = '预约大厅'
         self.revision = 0
         self.closed = False
+        self._diag = None
         self.temp = tempfile.TemporaryDirectory(prefix='fitness-desktop-') if offline else None
         if self.temp:
             os.environ['FITNESS_OFFLINE_STORAGE'] = '1'
@@ -54,6 +96,8 @@ class Bridge:
         self.f = self.app.features
         from sports_desk import SportsDesk
         self.sports = SportsDesk(self.app)
+        from queue_runtime import QueueRuntime
+        self.tasks = self.app.booking_queue = QueueRuntime(self.app, self.sports, offline)
         self.requests = queue.Queue(maxsize=128)
         from runtime_platform import WindowsRuntime, WindowsNative, SingleInstance
         owner = self
@@ -74,7 +118,7 @@ class Bridge:
                 super().power(enabled)
         self.runtime = WindowsRuntime(self.app, native=DesktopNative(), instance=instance,
             actions={'orders':lambda:self.show('我的预约'), 'logs':lambda:self.show('运行日志'),
-                     'pause':self.app.stop, 'resume':self.app.start, 'exit':self.exit})
+                     'pause':lambda:self.tray_task(True), 'resume':lambda:self.tray_task(False), 'exit':self.exit})
         self.runtime.show = self.show
         if sys.platform == 'darwin':
             self.runtime.enable_tray()
@@ -121,11 +165,26 @@ class Bridge:
         if page:self.page=page
         self.revision+=1
 
+    def tray_task(self, pause):
+        if not self.tasks.occupied:
+            return self.app.stop() if pause else self.app.start()
+        try:
+            self.tasks.command("queue_pause" if pause else "queue_resume", {})
+        except ValueError as error:
+            self.app.status.set(str(error))
+            self.show("多任务预约")
+
     def exit(self):
+        if self.tasks and self.tasks.runner.busy:
+            self.app.status.set("多任务正在核对或提交订单，请等待本轮结束")
+            self.show("多任务预约")
+            return False
         if self.app.submitting:
             self.app.status.set('预约提交中，请等待接口返回结果后再退出')
             self.show()
             return False
+        if self._diag:
+            self._diag.stop()
         self.app.exit_app()
         try:self.closed=not bool(self.app.winfo_exists())
         except Exception:self.closed=True
@@ -139,6 +198,9 @@ class Bridge:
         from log_rows import parse_logs
         log_texts = dict(all=all_log, success=success, error=read_exceptions())
         plan={k:getattr(f,k).get() for k in PLAN_FIELDS}
+        plan["weekly_priority"] = f.plan.weekly_priority
+        plan["weekly_rules"] = dict(f.plan.weekly_rules)
+        plan["has_saved_once"] = bool(f.plan.once)
         plan["day_rules"] = {str(i+1): f.plan.weekly_rules[str(i)] for i in range(7)
                              if isinstance(f.plan.weekly_rules.get(str(i)),dict)}
         plan["day_rules"].update({k:v for k,v in f.plan.exceptions.items() if isinstance(v,dict)})
@@ -149,6 +211,7 @@ class Bridge:
         court = a.client.court if hasattr(a.client,"court") and isinstance(a.client.court,dict) else DEFAULT_COURT
         records=[dict(cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details) for r in getattr(orders,'visible',())]
         settings={k:getattr(f,k).get() for k in SETTING_FIELDS}
+        settings["recovery_status"] = getattr(self, "recovery_status", "")
         hub=f.channel_hub
         settings.update(version=self.update.version, update=self.update.state)
         settings.update(hook_configured=bool(a.hook.get()),secret_configured=bool(a.secret.get()),
@@ -165,17 +228,18 @@ class Bridge:
             dates=a.target_dates if a.monitoring else [(date.today()+timedelta(days=i)).isoformat() for i in range(2)],
             date=a.date.get(),both_days=a.both_days.get(),poll_seconds=a.poll_seconds,monitor_start=a.monitor_start_var.get(),priority=a.selection.priority,
             times=sorted(a.selection.times),day_times=f.day_times,stopped=sorted(f.stopped),completed=sorted(a.completed_dates),
-            court=court,catalog=self.sports.directory,cancelling=self.sports.cancelling,presets=self.sports.presets(),
+            court=court,catalog=self.sports.directory,cancelling=self.sports.cancelling,presets=self.sports.templates(),
             daily_limit=a.daily_limit() if a.client else True,
             slots=[dict(locked=a.slot_locks.get(s.date,{}).get(s.time,""),paid=s.price!=0,date=s.date,time=s.time,remaining=s.remaining,selected=s.selected,max_count=s.max_count,occupation=s.occupation,label=s.availability_label,area_name=s.area_name) for s in a.slots],
-            plan=plan,orders={'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
+            queue=self.tasks.snapshot(),plan=plan,orders={'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
             stats={'text':f.stats_view.text.get('1.0','end-1c'),'days':f.stats_view.days,'retention':f.stats_view.retention.get()},settings=settings,
             logs=log_texts,log_rows={key:parse_logs(value) for key,value in log_texts.items()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
+            diagnostics={'running':bool(self._diag and self._diag.running),'records':[{'time':time.strftime('%H:%M:%S',time.localtime(r.timestamp)),'host':r.host,'elapsed_ms':round(r.elapsed_ms,1),'state':r.state} for r in (list(self._diag.records) if self._diag else [])]},
             ui={'visible':self.visible,'page':self.page,'revision':self.revision})
 
     def editable(self):
         a=self.app
-        if a.monitoring or a.busy or a.submitting or a.login_process:
+        if (self.tasks and self.tasks.occupied) or a.monitoring or a.busy or a.submitting or a.login_process:
             raise ValueError('请先停止当前任务并等待在途操作结束')
 
     @staticmethod
@@ -211,13 +275,25 @@ class Bridge:
         if not isinstance(request,dict):raise ValueError('请求必须为对象')
         action=request.get('action')
         a,f=self.app,self.f
-        if self.offline and action in ('login','validate_login','book_now','notification_test','notification_retry','identity_official','diagnostics'):
+        if self.offline and action in ('login','validate_login','book_now','notification_test','notification_retry','identity_official','diagnostics','diagnostics_start','diagnostics_stop','diagnostics_clear'):
             raise ValueError('隔离验收禁止此网络或外部操作')
+        if self.tasks and self.tasks.occupied and action in ('start','refresh','stop','login','validate_login','book_now',
+                'test_mode_set','plan_restore','identity_clear','identity_official','order_cancel'):
+            raise ValueError('请先停止多任务预约并等待在途操作结束')
         if action=='snapshot':pass
-        elif action in ('update_check', 'update_download'):
+        elif action in ('queue_save','queue_start','queue_stop','queue_pause','queue_resume'):
+            self.tasks.command(action, request)
+        elif action in ('update_check', 'update_download', 'update_releases', 'update_online', 'update_install'):
             if self.offline:raise ValueError('隔离验收禁止软件更新')
             if action=='update_check':self.update.check()
-            else:self.update.download()
+            elif action=='update_releases':self.update.releases()
+            elif action=='update_download':self.update.download()
+            elif action=='update_online':self.update.online()
+            else:
+                self.editable()
+                if a.draining or a.queued_action or a.test_cancellations.has_pending(a.test_account()):
+                    raise ValueError('请等待当前任务和测试订单核对完成后再安装。')
+                self.update.install(self.exit)
         elif action=='web_open':
             if self.offline:raise ValueError('隔离验收禁止打开浏览器')
             self.runtime.actions['web_open']()
@@ -247,7 +323,7 @@ class Bridge:
         elif action=='exit':
             if not self.exit():raise ValueError(a.status.get())
         elif action=='window_close':
-            if a.submitting:
+            if a.submitting or (self.tasks and self.tasks.runner.busy):
                 self.exit();raise ValueError(a.status.get())
             if self.runtime.settings['close_to_tray']:
                 if self.runtime.enable_tray():self.visible=False
@@ -298,12 +374,15 @@ class Bridge:
             if not a.client:raise ValueError('请先登录学校账号')
             if request.get("court")!=a.client.court["area_id"] or a.slots[index].price!=0:raise ValueError("场地已变化或不是免费时段")
             a.book_now(a.slots[index])
-        elif action in ('plan_save','plan_preview'):
+        elif action in ('plan_save','plan_enable','plan_preview'):
             self.editable()
             old={key:getattr(f,key).get() for key in PLAN_FIELDS}
             try:
                 values = dict(self.values(request))
                 values.pop("window", None)  # Older desktop clients still send this field.
+                has_rules = "weekly_rules" in values
+                weekly_priority = values.pop("weekly_priority", None)
+                weekly_rules = values.pop("weekly_rules", None)
                 self.set_vars(f,values,PLAN_FIELDS)
                 if f.mode.get() not in ('once','weekly'):raise ValueError()
                 candidate=f.read_plan()
@@ -314,8 +393,38 @@ class Bridge:
                    for day,rule in f.plan.exceptions.items()):
                 self.set_vars(f,old,PLAN_FIELDS)
                 raise ValueError('该日期已有独立时段规则，请在该日规则中调整休息状态')
-            getattr(f,'enable_plan' if action=='plan_save' else 'preview_plan')()
-        elif action in ('plan_disable','plan_restore'):getattr(f,'disable_plan' if action=='plan_disable' else 'restore')()
+            if has_rules and candidate.mode == "weekly":
+                try:
+                    candidate.weekly_priority = weekly_priority
+                    apply_weekly_rules(candidate, weekly_rules, court=a.badminton_mode() == "court")
+                except ValueError:
+                    self.set_vars(f,old,PLAN_FIELDS)
+                    raise
+            if action == 'plan_enable' or (action == 'plan_save' and f.plan.enabled):
+                f.enable_plan(candidate)
+            elif action == 'plan_save':
+                f.save_disabled_plan(candidate)
+            else:
+                if has_rules:
+                    self.set_vars(f, old, PLAN_FIELDS)
+                f.preview_plan(candidate)
+        elif action == "plan_disable":
+            f.disable_plan()
+        elif action == "plan_restore":
+            f.restore()
+            self.recovery_status = "任务已恢复" if a.monitoring else f.plan_status.get()
+        elif action == "day_rule_delete":
+            self.editable()
+            target = self.values(request).get("rule_day")
+            if not isinstance(target, str) or not isinstance(f.plan.exceptions.get(target), dict):
+                raise ValueError("该日没有特殊安排，请刷新后重试")
+            old = f.plan.exceptions.pop(target)
+            try:
+                a.persist()
+            except Exception:
+                f.plan.exceptions[target] = old
+                raise
+            f.plan_status.set("已删除该日安排，恢复按星期规则执行")
         elif action=='day_rule':
             self.editable()
             fields=('rule_day','rule_times','rule_priority','rule_rest')
@@ -350,9 +459,9 @@ class Bridge:
             except Exception:
                 a.settings["daily_limits"]=old
                 raise
-        elif action in ('preset_save','preset_load'):
+        elif action.startswith('template_'):
             self.editable()
-            self.sports.preset(action,request.get("index"))
+            self.sports.template(action,request)
         elif action.startswith("catalog_") or action=="order_cancel":
             if self.offline:raise ValueError("隔离验收禁止操作线上场馆")
             self.editable()
@@ -435,7 +544,15 @@ class Bridge:
             if a.login_process or f.identity.busy:raise ValueError('请先完成或关闭认证窗口')
             f.identity.clear()
         elif action=='identity_official':a.login(official=True)
-        elif action=='diagnostics':f.identity.show_diagnostics()
+        elif action in ('diagnostics','diagnostics_start'):
+            if self._diag is None:
+                from connection_diagnostics import ConnectionDiagnostics
+                self._diag = ConnectionDiagnostics()
+            self._diag.start(60)
+        elif action=='diagnostics_stop':
+            if self._diag:self._diag.stop()
+        elif action=='diagnostics_clear':
+            if self._diag:self._diag.clear()
         elif action=='runtime_save':
             v=self.values(request)
             if any(k not in self.runtime.settings or not isinstance(value,bool) for k,value in v.items()):raise ValueError('后台设置格式错误')
@@ -535,6 +652,7 @@ class Bridge:
                 reply.set_result(value)
             if not self.closed:self.app.after(20,tick)
         self.app.after(20,tick)
+        if not self.offline:self.tasks.tick()
         try:
             self.app.mainloop()
         finally:

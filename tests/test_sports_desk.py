@@ -51,6 +51,24 @@ class SportsDeskTests(unittest.TestCase):
         self.browse()
         self.desk.catalog("catalog_apply",{"area_id":"23"})
 
+    def test_template_times_without_applying_court(self):
+        before = dict(self.b.court)
+        self.browse()
+        self.desk.catalog("catalog_apply", {"title":"羽毛球", "area_id":""})
+        row = self.desk.templates()[0]
+        group = self.api.get_intervals.return_value.time_slot_list[0]
+        extra = replace(group, time_range="19:00-20:00", slots=[replace(group.slots[1],price=0)])
+        paid = replace(group, time_range="20:00-21:00", slots=[group.slots[1]])
+        self.api.get_intervals.return_value.time_slot_list.extend([group,extra,paid])
+        self.desk._apply(before)
+        self.desk.directory.clear()
+        self.desk.catalog("catalog_template_times", {"id":row["id"]})
+        self.assertEqual(self.desk.directory["preview"]["times"],[self.tm,"19:00-20:00"])
+        self.assertEqual(self.b.court,before)
+        self.assertEqual(self.desk.templates()[0]["times"],[])
+        with self.assertRaises(ValueError):
+            self.desk.catalog("catalog_template_times", {"id":"unknown"})
+
     def test_official_catalog_to_exact_single_court(self):
         self.apply()
         self.assertEqual(self.app.selection.times,set())

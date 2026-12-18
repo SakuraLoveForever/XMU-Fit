@@ -46,6 +46,7 @@ class StopQueueTests(unittest.TestCase):
     def test_restart_waits_then_uses_original_start_once(self):
         self.block_read()
         a=self.app
+        a.monitor_start_var.set("00:00")  # Exercise immediate restart even before 07:00.
         a.poll=Mock()
         a.start();a.start()
         self.assertEqual(a.queued_action,'start')
@@ -101,6 +102,7 @@ class StopQueueTests(unittest.TestCase):
         a.features.prewarm.set(False)
         client=Booking('fake','queue',state_path=self.task_temp.name+'/orders.db')
         a.client=client
+        a.monitor_start_var.set("00:00")
         a.monitoring=True;a.network_failures=1
         a.features.validate_client=Mock(side_effect=lambda c,progress: (a.stop(),progress('next detail')))
         a.poll()
@@ -140,4 +142,3 @@ class StopQueueTests(unittest.TestCase):
                 self.assertFalse(a.draining)
                 self.assertEqual(client.api.my_subscribe.call_count,1 if stage=="page" else 2)
                 self.assertEqual(client.api.order_details.call_count,0 if stage=="page" else 1)
-

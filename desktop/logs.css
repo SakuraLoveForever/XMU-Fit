@@ -1,48 +1,227 @@
-.structured-logs { gap: 12px; }
-.log-filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.log-filters select { max-width: 140px; }
-.log-search { display: flex; align-items: center; gap: 8px; border: 1px solid var(--control-line); border-radius: 9px; padding: 0 10px; color: var(--muted); flex: 1; min-width: 150px; }
-.log-search input { background: transparent; border: 0; width: 100%; padding-left: 0; font-size: 12px; }
-.log-count { font-size: 12px; color: var(--muted); margin-left: auto; }
-.log-table { flex: 1; min-height: 100px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow-anchor: none; }
-.log-grid { display: grid; grid-template-columns: 96px 40px 81px minmax(80px,1fr) 35px 72px 70px 12px; gap: 8px; align-items: center; padding: 13px 12px; font-size: 13px; min-width: 0; }
-.log-grid > * { min-width: 0; }
-.log-heading { color: var(--secondary); background: var(--raised); position: sticky; top: 0; z-index: 1; font-weight: 600; }
-.log-entry { border-top: 1px solid var(--line); }
-.log-entry summary { font-weight: 400; cursor: pointer; list-style: none; }
-.log-entry summary::-webkit-details-marker { display: none; }
-.log-entry summary:hover, .log-entry[open] summary { background: var(--raised); }
-.log-time,.log-http,.log-duration,.log-interval { font-family: Consolas,monospace; color: var(--secondary); overflow-wrap: anywhere; }
-.log-duration,.log-interval { text-align: right; }
-.log-module { color: var(--muted); }
-.log-badge { display: inline-flex; align-items: center; gap: 5px; width: fit-content; padding: 4px 7px; border-radius: 7px; font-size: 11px; font-weight: 600; white-space: nowrap; background: #292e3b; }
-.log-green { color: #70e4b3; } .log-teal { color: #77dbdb; } .log-purple { color: #c8b4ff; } .log-blue { color: #a9caff; } .log-red { color: #ff9eae; } .log-amber { color: #ffca8d; } .log-neutral { color: #c5cddd; }
-.log-message { overflow-wrap: anywhere; line-height: 1.6; }
-.log-chevron { color: var(--muted); }
-.log-entry[open] .log-chevron { transform: rotate(90deg); }
-.log-detail { padding: 13px 15px; background: var(--inset); }
-.log-detail > span { font-size: 11px; color: var(--muted); }
-.log-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font: 12px/1.8 Consolas,"Microsoft YaHei UI",monospace; margin: 7px 0 0; user-select: text; }
-.log-caption { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 11px; flex-shrink: 0; }
-.log-empty { padding: 30px 15px; color: var(--muted); }
-.log-mobile-meta { display: none; }
-@media (max-width: 940px) {
-  .log-grid { grid-template-columns: 83px 76px minmax(80px,1fr) 14px; gap: 9px; padding: 11px; }
-  .log-grid > .log-module, .log-grid > .log-http, .log-grid > .log-duration, .log-grid > .log-interval { display: none; }
-  .log-mobile-meta { display: block; color: var(--muted); font-size: 10px; margin-top: 4px; }
-  .log-filters select { flex: 1; max-width: none; font-size: 12px; }
-  .log-search { flex-basis: 100%; }
-  .log-caption { font-size: 10px; }
+.structured-logs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.log-topbar {
+  border-radius: 16px;
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.log-topbar select {
+  border-radius: 12px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #ffffff;
+}
+.log-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 12px;
+  padding: 4px 10px;
+  color: #a6b0c8;
+  flex: 1;
+  min-width: 160px;
+}
+.log-search input {
+  background: transparent;
+  border: 0;
+  width: 100%;
+  padding: 0;
+  font-size: 12px;
+  color: #ffffff;
+  outline: none;
+}
+.log-follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #d2d7e6;
+  cursor: pointer;
+}
+.log-copy-btn {
+  padding: 4px 12px;
+  border-radius: 12px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  font-size: 12px;
 }
 
-.log-duration.log-red { color: #ff9eae; } .log-duration.log-amber { color: #ffca8d; }
+.logs-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: 12px;
+}
+.log-table-card {
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.log-grid {
+  display: grid;
+  grid-template-columns: 88px 54px 74px minmax(0, 1fr) 46px 62px;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 12px;
+  font-size: 12px;
+}
+.log-heading {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font: 500 10.5px/1 Consolas, monospace;
+  color: #a6b0c8;
+  flex-shrink: 0;
+}
+.log-heading .r {
+  text-align: right;
+}
+.log-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.log-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  transition: background 120ms;
+}
+.log-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.log-row.is-selected {
+  background: rgba(139, 92, 246, 0.18);
+}
+.log-time,
+.log-http,
+.log-duration {
+  font: 500 11px/1 Consolas, monospace;
+  color: #a6b0c8;
+}
+.log-duration {
+  text-align: right;
+}
+.log-module {
+  font-size: 11px;
+  color: #d6c8ff;
+}
+.log-message {
+  color: #edf0f7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.log-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.log-badge.log-green { background: #203630; color: #5df2b8; }
+.log-badge.log-teal { background: #203438; color: #67e8f9; }
+.log-badge.log-blue { background: #293344; color: #7dd3fc; }
+.log-badge.log-amber { background: #3b332c; color: #ffc47d; }
+.log-badge.log-purple { background: #302b40; color: #d6c8ff; }
+.log-badge.log-red { background: #3b2434; color: #fda4af; }
+.log-badge.log-neutral { background: #272b3b; color: #cbd5e1; }
+.log-green { color: #5df2b8; }
+.log-amber { color: #ffc47d; }
+.log-empty {
+  margin: auto;
+  padding: 24px;
+  color: #a6b0c8;
+  text-align: center;
+  font-size: 12px;
+}
 
-.log-duration,.log-interval { white-space: nowrap; overflow-wrap: normal; font-size: 12px; }
-
-.log-badge.log-green { background: #203630; }
-.log-badge.log-teal { background: #203438; }
-.log-badge.log-purple { background: #302b40; }
-.log-badge.log-blue { background: #293344; }
-.log-badge.log-red { background: #3a2936; }
-.log-badge.log-amber { background: #3b332c; }
-.log-badge.log-neutral { background: #292e3b; }
+/* Right Telemetry Packet Inspector */
+.log-inspector {
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 0;
+  font-size: 12px;
+}
+.ins-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.inspector-head {
+  font: 500 10px/1 Consolas, monospace;
+  letter-spacing: 0.7px;
+  color: #d6c8ff;
+}
+.inspector-meta {
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.inspector-meta > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inspector-meta span {
+  color: #a6b0c8;
+}
+.inspector-meta b {
+  color: #ffffff;
+  font-family: Consolas, "Segoe UI Variable", monospace;
+  font-weight: 500;
+}
+.inspector-meta b.mint {
+  color: #5df2b8;
+}
+.inspector-raw {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.inspector-raw span {
+  font-size: 10.5px;
+  color: #a6b0c8;
+}
+.inspector-raw pre {
+  margin: 0;
+  border-radius: 12px;
+  padding: 10px;
+  font: 11px/1.55 Consolas, "Microsoft YaHei UI", monospace;
+  color: #d6c8ff;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.inspector-copy {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+@media (max-width: 900px) {
+  .logs-split { grid-template-columns: minmax(0, 1fr); }
+  .log-inspector { display: none; }
+}

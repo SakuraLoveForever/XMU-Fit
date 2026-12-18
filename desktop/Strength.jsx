@@ -1,119 +1,31 @@
-// Vector artwork stays crisp at fractional Windows display scales.
-export default function Strength() {
+// Counter-rotating holographic orbital core matching Layout A prototype.
+export default function Strength({ monitoring = false, seconds = 10 }) {
   return (
-    <svg aria-hidden="true" className="strength" viewBox="0 0 380 156">
-      <defs>
-        <linearGradient id="metal" x2="0" y2="1">
-          {[
-            "#423780",
-            "#ede8ff",
-            "#9998cc",
-            "#353060",
-            "#171334",
-            "#7773aa",
-          ].map((c, i) => (
-            <stop key={c} offset={i / 5} stopColor={c} />
-          ))}
-        </linearGradient>
-        <linearGradient id="edge" x2=".15" y2="1">
-          {[
-            "#4d3ca2",
-            "#cabbff",
-            "#8a71fb",
-            "#6245df",
-            "#342486",
-            "#180e45",
-            "#473199",
-          ].map((c, i) => (
-            <stop key={c} offset={i / 6} stopColor={c} />
-          ))}
-        </linearGradient>
-        <linearGradient id="plate" x2=".8" y2="1">
-          <stop stopColor="#aa9cfb" />
-          <stop offset=".47" stopColor="#6444e3" />
-          <stop offset="1" stopColor="#28196b" />
-        </linearGradient>
-        <linearGradient id="cap" x2=".5" y2="1">
-          <stop stopColor="#f5ffdb" />
-          <stop offset="1" stopColor="#bcf743" />
-        </linearGradient>
-        <pattern id="knurl" width="4" height="4" patternUnits="userSpaceOnUse">
-          <path
-            d="M0 0L4 4M4 0L0 4"
-            stroke="#24146e"
-            opacity=".55"
-            strokeWidth=".65"
-          />
-        </pattern>
-      </defs>
-      <g
-        transform="rotate(-26 200 80)"
-        fill="none"
-        stroke="#b5a5ff"
-        strokeOpacity=".38"
-      >
-        {Array.from({ length: 13 }, (_, i) => (
-          <rect
-            key={i}
-            x={65 - i * 9}
-            y={20 - i * 9}
-            width={400 + i * 18}
-            height={108 + i * 18}
-            rx={54 + i * 9}
-          />
-        ))}
-      </g>
-      <g transform="translate(225 77) rotate(-19)">
-        <ellipse rx="106" ry="37" cy="32" opacity=".23" />
-        <rect x="-90" width="180" y="-12" height="24" fill="url(#metal)" />
-        <rect x="-40" y="-12" width="80" height="24" fill="url(#knurl)" />
-        {[-102, -77, 53, 78].map((x, i) => {
-          const h = i === 0 || i === 3 ? 45 : 55;
-          return (
-            <g key={x} transform={"translate(" + x + " 0)"}>
-              <ellipse rx="25" ry={h} fill="url(#plate)" stroke="#b3a3ff" />
-              <path
-                d={`M0 -${h}h22a25 ${h} 0 0 1 0 ${2 * h}H0a25 ${h} 0 0 0 0 -${2 * h}`}
-                fill="url(#edge)"
-              />
-              <ellipse
-                cx="22"
-                rx="25"
-                ry={h}
-                fill="url(#plate)"
-                stroke="#ad99ff"
-              />
-              <ellipse
-                cx="23"
-                rx="21"
-                ry={h - 5}
-                fill="none"
-                stroke="#2d1572"
-              />
-              <ellipse
-                cx="23"
-                rx="17"
-                ry={h - 11}
-                fill="none"
-                stroke="#a692ff"
-              />
-              {i === 3 && (
-                <>
-                  <ellipse cx="24" rx="12" ry="23" fill="#312065" />
-                  <ellipse cx="26" rx="10" ry="20" fill="url(#cap)" />
-                  <ellipse cx="28" rx="5" ry="10" fill="#342766" />
-                </>
-              )}
-            </g>
-          );
-        })}
-        <rect x="-48" y="-12" width="96" height="24" fill="url(#metal)" />
-        <rect x="-40" y="-12" width="80" height="24" fill="url(#knurl)" />
-      </g>
-      <path
-        d="M78 29q0 13 12 13-12 0-12 13 0-13-12-13 12 0 12-13M344 97q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"
-        fill="#ddff95"
-      />
-    </svg>
+    <div className="orbital-core-wrap" aria-hidden="true">
+      <svg viewBox="0 0 80 80" className={"strength orbital-core" + (monitoring ? " is-live" : "")}>
+        <defs>
+          <linearGradient id="og1" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor={monitoring ? "#5df2b8" : "#a980ff"} />
+            <stop offset="100%" stopColor="#6c4ef2" stopOpacity="0.12" />
+          </linearGradient>
+          <linearGradient id="og2" x1="1" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#dcff8d" />
+            <stop offset="100%" stopColor="#8c6eff" stopOpacity="0.15" />
+          </linearGradient>
+        </defs>
+        <circle cx="40" cy="40" r="35" fill="none" stroke="rgba(186,162,255,0.12)" strokeWidth="1" />
+        <g className="orb-cw">
+          <circle cx="40" cy="40" r="32" fill="none" stroke="url(#og1)" strokeWidth="2.4" strokeDasharray="68 140" strokeLinecap="round" />
+          <circle cx="40" cy="8" r="2.2" fill={monitoring ? "#5df2b8" : "#d6c8ff"} />
+        </g>
+        <g className="orb-ccw">
+          <circle cx="40" cy="40" r="24" fill="none" stroke="url(#og2)" strokeWidth="1.6" strokeDasharray="36 120" strokeLinecap="round" />
+        </g>
+      </svg>
+      <div className="orbital-core-label">
+        <strong>{seconds}s</strong>
+        <span className={monitoring ? "is-live" : ""}>{monitoring ? "LIVE" : "CORE"}</span>
+      </div>
+    </div>
   );
 }

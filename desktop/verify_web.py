@@ -50,7 +50,50 @@ def verify():
                         document.documentElement.scrollHeight-innerHeight,
                         document.querySelectorAll('nav button:enabled').length,matchMedia('(prefers-reduced-motion: reduce)').matches]""")
                     print(w,h,dpr,metrics,errors,flush=True)
-                    assert metrics==[6,0,0,6,True] and not errors
+                    assert metrics==[7,0,0,7,True] and not errors
+                    badge=page.locator("header .test-mode-notice")
+                    assert not badge.count() and not page.locator("#booking-test-mode").count()
+                    page.locator('aside [aria-label="系统设置"]').click()
+                    mode=page.locator("#test-mode-toggle")
+                    assert not mode.is_checked() and page.locator("#test-mode-minutes").input_value()=="1"
+                    mode.click()
+                    badge.wait_for(timeout=5000)
+                    assert badge.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+                    page.locator('aside [aria-label="预约大厅"]').click()
+                    assert badge.is_visible() and not mode.count()
+                    badge.click()
+                    page.wait_for_selector("#test-mode-toggle:focus:checked",timeout=5000)
+                    mode.click()
+                    badge.wait_for(state="detached",timeout=5000)
+                    assert not mode.is_checked()
+                    page.locator('nav [aria-label="多任务预约"]').click()
+                    page.wait_for_selector('nav [aria-label="多任务预约"][aria-current="page"]')
+                    assert page.locator("main").inner_text().strip() and not errors
+                    assert page.locator(".q-pipeline .q-empty").is_visible()
+                    page.locator("nav button").nth(1).click()
+                    page.wait_for_selector(".plan-grid", timeout=5000)
+                    page.set_viewport_size(dict(width=375,height=812))
+                    assert not page.locator('.plan-enable-wrap [role="switch"]').is_checked()
+                    for theme in ("dark", "light"):
+                        page.emulate_media(color_scheme=theme)
+                        monday = page.locator(".wk-grid button").first
+                        before = monday.get_attribute("aria-pressed")
+                        monday.focus()
+                        page.keyboard.press("Space")
+                        assert monday.get_attribute("aria-pressed") != before
+                        page.keyboard.press("Space")
+                        assert monday.get_attribute("aria-pressed") == before
+                        page.locator(".ex-add-btn").click()
+                        assert page.locator(".ex-chip").count() >= 1
+                        page.locator(".ex-chip button").first.click()
+                        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+                        assert not errors
+                    if w == 1440:
+                        page.get_by_text("编辑该日独立时段").click()
+                        page.locator(".slot-pills").last.locator(".slot-pill").first.click()
+                        page.get_by_text("立即保存该日安排").click()
+                        page.locator(".ex-chip").first.wait_for(timeout=3000)
+                        assert not errors
                     ctx.close()
                 edge.close()
             def action(**data):

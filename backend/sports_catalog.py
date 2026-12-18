@@ -94,8 +94,13 @@ class Catalog:
         for group in result.time_slot_list:
             for slot in group.slots:
                 if slot.column_id in allowed:
-                    areas[slot.column_id] = dict(area_id=slot.column_id, name=slot.area_name,
-                                                 has_free_slots=bool(areas.get(slot.column_id, {}).get("has_free_slots")) or (slot.price == 0 and not selection.get("paid")))
+                    area = areas.setdefault(slot.column_id, dict(area_id=slot.column_id, name=slot.area_name,
+                                                                has_free_slots=False, times=[]))
+                    if slot.price == 0 and not selection.get("paid"):
+                        area["has_free_slots"] = True
+                        time = getattr(group, "time_range", "")
+                        if time and time not in area["times"]:
+                            area["times"].append(time)
         return list(areas.values())
 
 

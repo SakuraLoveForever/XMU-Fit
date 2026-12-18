@@ -1,4 +1,4 @@
-"""The desktop test switch authorizes only a manually started new run."""
+"""The desktop test switch authorizes new runs across booking modules."""
 from unittest.mock import Mock, patch
 import unittest
 from pathlib import Path
@@ -16,7 +16,7 @@ class TestModeAppTests(unittest.TestCase):
     def test_default_off_atomic_validation_and_minutes_saved(self):
         a = self.app
         self.assertFalse(a.test_mode)
-        self.assertEqual(a.test_minutes, 3)
+        self.assertEqual(a.test_minutes, 1)
         a.set_test_mode(True, 4)
         self.assertTrue(a.test_mode)
         self.assertEqual(a.test_minutes, 4)
@@ -30,15 +30,17 @@ class TestModeAppTests(unittest.TestCase):
         with self.assertRaises(gui.SafeError):
             a.set_test_mode(False, 3)
 
-    def test_automatic_context_cannot_start_with_test_switch_on(self):
+    def test_scheduled_run_keeps_entry_rule_and_test_delay(self):
         a = self.app
-        a.test_mode = True
-        plan = a.features.plan.serialize()
-        with patch.object(a, 'work') as work:
-            a.start(context={'mode': 'scheduled'})
-            self.assertFalse(a.monitoring)
-            work.assert_not_called()
-        self.assertEqual(a.features.plan.serialize(), plan)
+        a.set_test_mode(True, 2)
+        day = (now().date() + timedelta(days=1)).isoformat()
+        rule = {"times": ["18:00-19:00"], "priority":"latest"}
+        a.features.notifications.set(False)
+        with patch.object(a, "work"), patch.object(a, "storage_save") as save:
+            a.start(context={"mode":"scheduled", "entry":day, "rules":rule})
+            self.assertTrue(a.monitoring)
+            self.assertEqual((a.task_mode,a.target_dates,a.scheduled_rule,a._run_test_minutes), ("scheduled",[day],rule,2))
+            self.assertTrue(save.call_args.args[1]["test_run"])
 
     def test_old_pending_blocks_new_run_and_stop_preserves_pending(self):
         a = self.app
@@ -57,6 +59,7 @@ class TestModeAppTests(unittest.TestCase):
         client = Booking('synthetic', 'isolated', state_path=Path(self.task_temp.name)/'test.db', multi=True)
         client.auto_book = Mock()
         a.client = client
+        a.monitor_start_var.set("00:00")
         a._run_test_minutes = 4
         a.monitoring = True
         a.test_cancellations = Mock()

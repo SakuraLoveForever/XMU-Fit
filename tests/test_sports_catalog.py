@@ -44,12 +44,12 @@ class CatalogTests(unittest.TestCase):
             self.catalog.home()
 
     def test_areas_use_all_columns_in_server_range(self):
-        self.api.get_intervals.return_value=SimpleNamespace(status=1,time_slot_list=[SimpleNamespace(slots=[
+        self.api.get_intervals.return_value=SimpleNamespace(status=1,time_slot_list=[SimpleNamespace(time_range="09:00-10:00",slots=[
             SimpleNamespace(column_id='23',area_name='1号场地',price=0),
             SimpleNamespace(column_id='24',area_name='2号场地',price=10),
             SimpleNamespace(column_id='999',area_name='other',price=0)])])
         result=self.catalog.areas(dict(stadium_id='9',venue_id='8',category_id='3',user_range='[23,24]'))
-        self.assertEqual(result,[dict(area_id='23',name='1号场地',has_free_slots=True),dict(area_id='24',name='2号场地',has_free_slots=False)])
+        self.assertEqual(result,[dict(area_id='23',name='1号场地',has_free_slots=True,times=['09:00-10:00']),dict(area_id='24',name='2号场地',has_free_slots=False,times=[])])
 
 
 class CancelTests(unittest.TestCase):

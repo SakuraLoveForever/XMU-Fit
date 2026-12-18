@@ -128,7 +128,10 @@ def windows():
                 raise RuntimeError("Unrecognized release/Windows directory; refusing to replace")
             previous = Path(".publish") / ("Windows-" + time.strftime("%Y%m%d-%H%M%S"))
             previous.parent.mkdir(exist_ok=True)
-            dest.rename(previous)
+            try:
+                dest.rename(previous)
+            except PermissionError as exc:
+                raise RuntimeError("请先完全退出 Fitness（包括系统托盘），再重新打包到 release/Windows。") from exc
         try:
             stage.rename(dest)
         except OSError:

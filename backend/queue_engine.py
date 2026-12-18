@@ -1,0 +1,290 @@
+"""Account-scoped serial scheduler. Only the bridge performs booking I/O."""
+from copy import deepcopy
+from datetime import date, datetime, timedelta
+from secrets import token_hex
+
+
+def _date(value):
+    try:
+        day = date.fromisoformat(value)
+        if day.isoformat() == value:
+            return day
+    except (ValueError, TypeError):
+        pass
+    raise ValueError("入场日期应为 YYYY-MM-DD")
+
+
+def _clock(value):
+    try:
+        parsed = datetime.strptime(value, "%H:%M").time()
+        if parsed.strftime("%H:%M") == value:
+            return parsed
+    except (ValueError, TypeError):
+        pass
+    raise ValueError("时间应为 HH:MM")
+
+
+def _schedule(row, defaults):
+    mode = row.get("mode", "once")
+    days = row.get("weekdays", [])
+    skip = row.get("skip", [])
+    day = row.get("date", "")
+    if mode not in ("once", "weekly"):
+        raise ValueError("请选择单次或每周任务")
+    if mode == "once" or day != "":
+        _date(day)
+    if (not isinstance(days, list) or any(type(d) is not int or not 0 <= d <= 6 for d in days)
+            or (mode == "weekly" and not days)):
+        raise ValueError("请检查入场星期")
+    if not isinstance(skip, list):
+        raise ValueError("请检查跳过日期")
+    for exception in skip:
+        _date(exception)
+    clock = row.get("time", "07:00")
+    _clock(clock)
+    advance = row.get("advance", 1)
+    if type(advance) is not int or advance not in (0, 1):
+        raise ValueError("仅支持当天或提前一天开始")
+    enabled = row.get("enabled", True)
+    fallback = row.get("fallback", False)
+    if type(enabled) is not bool or type(fallback) is not bool:
+        raise ValueError("请检查任务启用和备用设置")
+    priority = row.get("priority", defaults.get("priority", "latest"))
+    if priority not in ("latest", "earliest"):
+        raise ValueError("请检查时段优先级")
+    times = [] if defaults["any_time"] else row.get("times", defaults.get("times", []))
+    if not isinstance(times, list) or not (times or defaults["any_time"]):
+        raise ValueError("请至少选择一个入场时段")
+    for slot in times:
+        if (not isinstance(slot, str) or len(slot) != 11 or slot[5] != "-"
+                or _clock(slot[:5]) >= _clock(slot[6:])):
+            raise ValueError("时段应为 HH:MM-HH:MM，且结束时间晚于开始时间")
+    return dict(enabled=enabled, mode=mode, date=day, weekdays=sorted(set(days)),
+                skip=sorted(set(skip)), time=clock, advance=advance,
+                times=list(dict.fromkeys(times)), priority=priority, fallback=fallback)
+
+
+def _matches(task, day):
+    if day.isoformat() in task["skip"]:
+        return False
+    if task["mode"] == "weekly":
+        return day.weekday() in task["weekdays"]
+    return task["date"] == day.isoformat()
+
+
+class QueueEngine:
+    def __init__(self, app, sports):
+        self.app = app
+        self.sports = sports
+        self.owner = None
+        self.running = self.paused = False
+        self.active = None
+        self.message = ""
+        self._next = {}
+        self._active_owner = None
+
+    def _sync(self):
+        owner = getattr(self.app.client, "account", None)
+        if owner != self.owner:
+            self.running = self.paused = False
+            self.message = ""
+            self._next.clear()
+            self.owner = owner
+        return self.app.settings.get("booking_queues", {}).get(owner, {"tasks": [], "results": {}})
+
+    def _store(self, data):
+        old = self.app.settings.get("booking_queues", {})
+        self.app.settings["booking_queues"] = {**old, self.owner: data}
+        try:
+            self.app.persist()
+        except Exception:
+            self.app.settings["booking_queues"] = old
+            self.running = self.paused = False
+            self.message = "队列保存失败，已停止，请核对订单"
+            raise
+
+    def snapshot(self):
+        data = self._sync()
+        rows = []
+        recent = sorted(data["results"], reverse=True)
+        for task in data["tasks"]:
+            row = {k: deepcopy(v) for k, v in task.items() if k != "court"}
+            row.update(status="waiting", message="")
+            if task["mode"] == "once" and task["date"] in task["skip"]:
+                row.update(status="skipped", message="已跳过该入场日")
+            for day in recent:
+                result = data["results"][day].get(task["id"])
+                if result and _matches(task, date.fromisoformat(day)):
+                    row.update(status=result["status"], message=f"{day} · {result['message']}")
+                    break
+            if self.active and self.owner == self._active_owner and self.active["id"] == task["id"]:
+                row.update(status="running", message=self.active["date"] + " · 执行中")
+            rows.append(row)
+        return dict(tasks=rows, running=self.running, paused=self.paused, message=self.message)
+
+    def _save(self, rows, data):
+        if not isinstance(rows, list):
+            raise ValueError("任务列表格式错误")
+        self.sports.sync()
+        old = {task["id"]: task for task in data["tasks"]}
+        tasks = []
+        results = deepcopy(data["results"])
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("任务格式错误")
+            key = row.get("id", "")
+            if not isinstance(key, str) or (key and key not in old):
+                raise ValueError("任务已变更或重复，请刷新后重试")
+            previous = old.pop(key, {})
+            preset = row.get("preset", previous.get("preset"))
+            source = previous
+            if not previous or preset != previous["preset"]:
+                template = next((t for t in self.sports.templates() if t["id"] == preset), None)
+                if not template:
+                    raise ValueError("请选择当前账号的有效模板")
+                court = self.sports._saved()[preset]["court"]
+                source = dict(template, court=deepcopy(court))
+            task = {k: source[k] for k in ("title", "detail", "court", "any_time")}
+            if "daily_limit" in source:
+                task["daily_limit"] = source["daily_limit"]
+            task.update(id=key or token_hex(12), preset=preset, **_schedule(row, source))
+            if previous and {k:v for k,v in previous.items() if k != "minutes"} != task:
+                # Editing an expired window must not invalidate an order or an uncertain attempt.
+                for records in results.values():
+                    if records.get(key, {}).get("status") in ("failed", "skipped"):
+                        del records[key]
+            tasks.append(task)
+        self._store(dict(tasks=tasks, results=results))
+        self.message = "任务已保存"
+
+    def command(self, action, request):
+        data = self._sync()
+        if not self.owner:
+            raise ValueError("请先登录")
+        if action == "queue_stop":
+            self.running = self.paused = False
+            self.message = "正在收尾" if self.active else "队列已停止"
+        elif action in ("queue_save", "queue_start"):
+            if self.running or self.active:
+                raise ValueError("请先停止队列并等待当前任务完成")
+            if action == "queue_save":
+                self._save(request.get("tasks"), data)
+                return
+            if not any(t["enabled"] and not t["fallback"] for t in data["tasks"]):
+                raise ValueError("请至少启用一个普通任务")
+            self.running = True
+            self.message = "队列运行中"
+        elif action in ("queue_pause", "queue_resume") and self.running:
+            self.paused = action == "queue_pause"
+            self.message = "队列已暂停" if self.paused else "队列运行中"
+        else:
+            raise ValueError("当前队列状态不支持该操作")
+
+    def _choose(self, tasks, results, now):
+        # Include the previous start day for advance windows spanning midnight.
+        today = now.date()
+        days = {}
+        for index, task in enumerate(tasks):
+            dates = ([today, today + timedelta(days=1)] if task["mode"] == "weekly"
+                     else [_date(task["date"])])
+            for day in dates:
+                if _matches(task, day):
+                    days.setdefault(day, []).append((index, task))
+        candidates = []
+        for day in sorted(days):
+            if day > today + timedelta(days=1):
+                continue
+            key = day.isoformat()
+            matching = [task for _, task in days[day]]
+            records = results.setdefault(key, {})
+            primary = [t for t in matching if not t["fallback"]]
+            for index, task in sorted(days[day], key=lambda pair: pair[1]["fallback"]):
+                tid = task["id"]
+                if tid in records and records[tid]["status"] != "retry":
+                    continue
+                if day < today:
+                    records[tid] = dict(status="failed", message="已过入场日")
+                    continue
+                start = datetime.combine(day, _clock(task["time"]), tzinfo=now.tzinfo)
+                if task["advance"]:
+                    start -= timedelta(days=1)
+                if task["fallback"]:
+                    outcomes = [records.get(t["id"], {}) for t in primary]
+                    won = any(records.get(t["id"], {}).get("status") in ("success", "unknown")
+                              for t in matching)
+                    if not primary or won:
+                        records[tid] = dict(status="skipped", message="无同日普通任务或已有成功、待核对结果")
+                        continue
+                    if not all(r.get("status") == "failed" for r in outcomes):
+                        continue
+                    # Only an actual attempt can open a second window, never a stale startup.
+                    failures = [datetime.fromisoformat(r["failed_at"]) for r in outcomes if "failed_at" in r]
+                    if not failures:
+                        records[tid] = dict(status="skipped", message="同日普通任务均已错过")
+                        continue
+                    start = max(start, max(failures))
+                if now < start:
+                    continue
+                midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=now.tzinfo)
+                # Discard stale schedules; never use this deadline to repeat a failed booking.
+                deadline = min(start + timedelta(minutes=min(5, task.get("minutes", 5))), midnight)
+                if now >= deadline:
+                    attempted = tid in records
+                    records[tid] = dict(status="failed", message="已错过执行时间")
+                    if attempted:
+                        records[tid]["failed_at"] = deadline.isoformat()
+                elif (tid, key) not in self._next or now >= self._next[tid, key]:
+                    candidates.append((task["fallback"], index, key, task, deadline))
+        if candidates:
+            _, _, key, task, deadline = min(candidates)
+            return dict(task, date=key, deadline=deadline.isoformat())
+
+    def tick(self, now):
+        data = self._sync()
+        if not self.running or self.paused or self.active:
+            return None
+        tasks = [t for t in data["tasks"] if t["enabled"]]
+        results = deepcopy(data["results"])
+        task = self._choose(tasks, results, now)
+        if task:
+            # Write ahead: a crash during submission must not repeat a possible order.
+            results[task["date"]][task["id"]] = dict(status="unknown", message="执行中断，请核对订单")
+        results = {day: rows for day, rows in results.items() if rows}
+        if results != data["results"]:
+            self._store(dict(data, results=results))
+        if task:
+            self.active = deepcopy(task)
+            self._active_owner = self.owner
+            self._started = now
+            self.message = task["title"] + " · 执行中"
+        elif all(t["mode"] == "once" and (t["date"] in t["skip"] or
+                 results.get(t["date"], {}).get(t["id"], {}).get("status") not in (None, "retry"))
+                 for t in tasks):
+            self.running = False
+            self.message = "队列已完成"
+        return deepcopy(task)
+
+    def finish(self, status, message, now=None):
+        if status not in ("success", "retry", "failed", "unknown"):
+            raise ValueError("任务结果格式错误")
+        data = self._sync()
+        task, self.active = self.active, None
+        if not task or self._active_owner != self.owner:
+            return
+        results = deepcopy(data["results"])
+        results[task["date"]][task["id"]] = dict(status=status, message=message)
+        if status == "failed":
+            results[task["date"]][task["id"]]["failed_at"] = (now or self._started).isoformat()
+        if status == "retry":
+            interval = timedelta(seconds=self.app.poll_seconds)
+            self._next[task["id"], task["date"]] = (now or self._started) + interval
+        else:
+            self._next.pop((task["id"], task["date"]), None)
+        self._store(dict(data, results=results))
+        if status == "unknown" and self.running:
+            self.paused = True
+            self.message = "结果待核对，队列已暂停，请检查官方订单"
+        elif not self.running:
+            self.message = "队列已停止"
+        elif not self.paused:
+            self.message = message

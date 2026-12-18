@@ -41,6 +41,23 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
     if link.verify && payload["action"]=="verify_snapshot" {
         return snapshot(window, payload["name"].as_str().ok_or("Missing name")?).await;
     }
+    if payload["action"]=="win_drag" {
+        let _ = window.start_dragging();
+        return Ok(json!(true));
+    }
+    if payload["action"]=="win_minimize" {
+        let _ = window.minimize();
+        return Ok(json!(true));
+    }
+    if payload["action"]=="win_maximize" {
+        if window.is_maximized().unwrap_or(false) { let _ = window.unmaximize(); }
+        else { let _ = window.maximize(); }
+        return Ok(json!(true));
+    }
+    if payload["action"]=="win_close" {
+        let _ = link.tx.send((json!({"action":"window_close"}), None));
+        return Ok(json!(true));
+    }
     if payload["action"]=="verify_size" && link.verify {
         let size=if payload["standard"]==true {(1080.,800.)} else if payload["compact"]==true {(660.,620.)}else{(860.,760.)};
         #[cfg(windows)]

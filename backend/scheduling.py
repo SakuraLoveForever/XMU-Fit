@@ -13,7 +13,10 @@ class Plan:
         self.open_time = data.get("open_time", "07:00")
         self.preflight_minutes = max(0, int(data.get("preflight_minutes", 5)))
         self.entry_offset = int(data.get("entry_offset", 1))
-        self.exceptions = dict(data.get("exceptions", {}))
+        # Older date-specific rest rules belong in the skip-date calendar.
+        self.exceptions = {day: False if isinstance(rule, dict) and rule.get("rest") else rule
+                           for day, rule in data.get("exceptions", {}).items()}
+        self.weekly_priority = data.get("weekly_priority")
         self.weekly_rules = dict(data.get("weekly_rules", {}))
         self.authorized_at=data.get('authorized_at')
 
@@ -24,6 +27,8 @@ class Plan:
         override=self.exceptions.get(entry)
         if isinstance(override,dict):rules.update(override)
         elif isinstance(override,bool):rules['rest']=not override
+        if self.mode == "weekly" and self.weekly_priority:
+            rules["priority"] = self.weekly_priority
         return rules
 
     def serialize(self):

@@ -34,6 +34,14 @@ class TestModeTests(unittest.TestCase):
             return Mock(json=lambda:dict(status=1))
         self.api.client.post.side_effect = post
 
+    def test_each_success_has_its_own_deadline_and_default_is_one_minute(self):
+        self.engine.register(self.client, self.slot, 8)
+        self.now += 10
+        self.engine.register(self.client, replace(self.slot, confirmed_id="77"))
+        self.assertEqual(self.engine.snapshot("owner")["due_at"], 1070)
+        self.assertEqual(self.engine.snapshot("owner")["pending"], 2)
+        self.assertEqual(self.engine.snapshot("other")["pending"], 0)
+
     def test_waits_full_delay_and_cancels_exact_order_once(self):
         self.engine.register(self.client,self.slot,3)
         self.engine.process_due(self.client)

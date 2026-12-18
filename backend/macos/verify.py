@@ -55,7 +55,7 @@ assert [c['pickers'] for c in cases if c['name']=='policy'] == [True]*3
 
 if 'FITNESS_SCREENSHOTS' in os.environ:
     from PIL import Image
-    pages = 'home plan orders stats logs policy notifications reminders account'.split()
+    pages = 'home plan queue orders stats logs policy notifications account'.split()
     thumbnails = set()
     for page in pages:
         with Image.open(screenshots / f'{page}.png') as image:

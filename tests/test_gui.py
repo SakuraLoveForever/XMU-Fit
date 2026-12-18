@@ -1,5 +1,6 @@
 import auth
 """离线界面验收，使用隐藏的真实 Tk 窗口和模拟 HTTP 后端。"""
+from datetime import datetime, timedelta, timezone
 import importlib.machinery
 import importlib.util
 from pathlib import Path
@@ -81,6 +82,13 @@ class WindowTests(unittest.TestCase):
         self.app = gui.App()
         self.app.withdraw()
         self.app.update_idletasks()
+        # Keep non-opening tests deterministic before 07:00 Beijing time.
+        self.default_clock = patch.object(
+            self.app.features,
+            "current_time",
+            return_value=datetime.now(timezone(timedelta(hours=8))).replace(hour=8, minute=0, second=0, microsecond=0),
+        )
+        self.default_clock.start()
         self.app.both_days.set(False)
         self.app.client = Mock()
         self.app.solver = Mock()
@@ -90,6 +98,7 @@ class WindowTests(unittest.TestCase):
         self.app.hook.set("https://open.feishu.cn/open-apis/bot/v2/hook/test-placeholder")
 
     def tearDown(self):
+        self.default_clock.stop()
         destroy_window(self.app)
         self.loaded.stop()
         self.saved.stop()
