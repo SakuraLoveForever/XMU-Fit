@@ -1,0 +1,127 @@
+"""Release publishing requires authored, version-specific changes before creation."""
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("release_script", ROOT / ".github" / "release.py")
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+NOTES = """# 版本更新
+
+## v1.1.2
+
+### 新增功能
+
+- 增加定时预约预检，可提前检查登录与订单。
+
+### 修复
+
+- 修复历史记录重复读取的问题。
+
+## v1.1.1
+
+### 新增功能
+
+- 增加 Mac 网页版启动器。
+"""
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.changelog = Path(self.folder.name) / "CHANGELOG.md"
+        self.changelog.write_text(NOTES, encoding="utf-8")
+        self.patch = patch.object(release, "CHANGELOG", self.changelog)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def test_exact_release_contains_changes_installation_and_comparison(self):
+        body = release.release_notes("1.1.2", "example/fitness")
+        self.assertIn("增加定时预约预检", body)
+        self.assertIn("修复历史记录重复读取", body)
+        self.assertNotIn("增加 Mac 网页版启动器", body)
+        self.assertIn("compare/v1.1.1...v1.1.2", body)
+        self.assertIn("## 下载与安装", body)
+        self.assertIn("setup.ps1", body)
+        self.assertIn("blob/v1.1.2/backend/macos/README.md", body)
+        self.assertIn("未执行真实预约", body)
+
+    def test_first_release_has_no_comparison_and_accepts_bom(self):
+        self.changelog.write_text(NOTES, encoding="utf-8-sig")
+        body = release.release_notes("1.1.1", "example/fitness")
+        self.assertIn("增加 Mac 网页版启动器", body)
+        self.assertNotIn("compare/", body)
+
+    def test_missing_empty_duplicate_and_placeholder_notes_rejected(self):
+        values = (
+            NOTES.replace("## v1.1.2", "## v1.1.3"),
+            "# 版本更新\n\n## v1.1.2\n\n## v1.1.1\n### 修复\n- 修复历史读取。\n",
+            NOTES + "\n## v1.1.2\n### 修复\n- 重复版本说明。\n",
+            "## v1.1.2\n### 新增功能\n- 待补充\n",
+            "## v1.1.2\n### 修复\n- TODO\n",
+            "## v1.1.2\n### 改进\n- ...\n",
+        )
+        for text in values:
+            with self.subTest(text=text):
+                self.changelog.write_text(text, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    release.release_notes("1.1.2", "example/fitness")
+
+    def test_unreleased_heading_cannot_supply_missing_content(self):
+        self.changelog.write_text("## v1.1.2\n\n## 未发布\n### 修复\n- 修复其他问题。\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            release.release_notes("1.1.2", "example/fitness")
+
+    def test_publish_sends_authored_body_with_verified_files_and_target(self):
+        files = [Path("windows.zip"), Path("windows.sha256"), Path("mac.dmg"), Path("mac.sha256")]
+        with patch.dict(os.environ, GITHUB_SHA="verified-sha", GITHUB_REPOSITORY="example/fitness"), \
+                patch.object(release, "assets", return_value=files) as assets, \
+                patch.object(release, "output", return_value="verified-sha"), \
+                patch.object(release.subprocess, "run") as run:
+            release.publish("1.1.2")
+        assets.assert_called_once_with(Path("packages"))
+        args = run.call_args.args[0]
+        self.assertEqual(args[:4], ["gh", "release", "create", "v1.1.2"])
+        self.assertEqual(args[4:8], files)
+        self.assertEqual(args[args.index("--target") + 1], "verified-sha")
+        self.assertIn("增加定时预约预检", args[args.index("--notes") + 1])
+        self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_bad_notes_never_create_release_and_stale_commit_still_skips(self):
+        self.changelog.write_text("## v1.1.2\n### 修复\n- 待填写\n", encoding="utf-8")
+        with patch.dict(os.environ, GITHUB_SHA="verified-sha", GITHUB_REPOSITORY="example/fitness"), \
+                patch.object(release, "assets", return_value=[]), \
+                patch.object(release, "output", return_value="verified-sha") as output, \
+                patch.object(release.subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                release.publish("1.1.2")
+            run.assert_not_called()
+            output.return_value = "newer-sha"
+            release.publish("1.1.2")
+            run.assert_not_called()
+
+    def test_version_planning_does_not_require_next_release_notes(self):
+        self.changelog.unlink()
+        self.assertEqual(release.plan("1.1.0", ["v1.1.2"], []), ("1.1.3", True))
+        self.assertEqual(release.plan("1.1.0", ["v1.1.2"], ["v1.1.2"]), ("1.1.2", False))
+
+    def test_notes_preview_uses_no_packages_or_network(self):
+        result = subprocess.run([sys.executable, str(ROOT / ".github" / "release.py"), "notes", "1.1.2"],
+                                cwd=self.folder.name, text=True, encoding="utf-8", capture_output=True,
+                                env=dict(os.environ, PYTHONIOENCODING="utf-8", GITHUB_REPOSITORY="example/fitness"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("增加定时预约预检", result.stdout)
+        self.assertIn("example/fitness/compare/", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
