@@ -1,7 +1,46 @@
 """只读官方预约适配。状态映射来自 2026-12-17 只读官方响应schema，未知状态保守处理。"""
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 import re
+import hashlib
+import json
+import threading
+import time
+from collections import OrderedDict
+
+# Only display reads may opt in. Reconciliation and reminders always read live.
+_history_cache = OrderedDict()
+_history_cache_lock = threading.Lock()
+_HISTORY_CACHE_LIMIT = 512
+_HISTORY_CACHE_TTL = 300
+
+def _history_key(api, raw):
+    uid = getattr(api, "_uid", None)
+    if not isinstance(uid, (str, int)) or not uid:
+        return None
+    base = getattr(getattr(api, "client", None), "base_url", "")
+    if not isinstance(base, str):
+        return None
+    encoded = json.dumps([base, str(uid), raw], sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(encoded.encode()).digest()
+
+def _cached_history(key):
+    with _history_cache_lock:
+        value = _history_cache.get(key)
+        if value and time.monotonic() - value[0] < _HISTORY_CACHE_TTL:
+            _history_cache.move_to_end(key)
+            return value[1]
+        _history_cache.pop(key, None)
+    return None
+
+def _store_history(key, records):
+    if not key or not records or any(r.state not in ("ended", "cancelled") for r in records):
+        return
+    with _history_cache_lock:
+        _history_cache[key] = (time.monotonic(), tuple(records))
+        _history_cache.move_to_end(key)
+        while len(_history_cache) > _HISTORY_CACHE_LIMIT:
+            _history_cache.popitem(last=False)
 
 class OrdersError(Exception):
     def __init__(self, kind, message):
@@ -109,12 +148,18 @@ def _whole_cancelled(raw, payload):
                 for key in ('order_id','order_num')))
 
 
-def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None):
-    """Always exhaust pagination. Only the monitor may omit inactive history."""
+def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None, active_only=False, use_history_cache=False, saved_history=None, reuse_saved=False):
+    """Exhaust pagination. Live projections omit history, display may cache terminal rows.
+
+    use_history_cache is for views that already prohibit unlocks. A cached
+    result always sets history_omitted, so reconciliation cannot clear a lock.
+    """
     pending, seen, fingerprints = [], set(), set()
     complete = True
     warning = ''
-    full = monitor_ids is None
+    full = monitor_ids is None and not active_only
+    used_cache = False
+    saved_updates = {}
     for page in range(1, max_pages + 1):
         if progress:
             progress(f"正在核对官方预约 · 第 {page} 页")
@@ -149,7 +194,7 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
             new_ids += 1
             seen.add(identity)
             state = _state(raw)[0]
-            if not full and state == 'cancelled' and order_id in monitor_ids:
+            if not full and monitor_ids is not None and state == 'cancelled' and order_id in monitor_ids:
                 full = True
             # 未核销 remains unknown for cancellation conflict checks. It is
             # never converted into an ended/cancelled order.
@@ -162,7 +207,8 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
             break
     else:
         complete, warning, page = False, '分页达到安全上限；保留防重', max_pages
-    selected = [raw for raw, historical in pending if full or not historical]
+    selected = [raw for raw, historical in pending
+                if (_state(raw)[0] not in ("ended", "cancelled") if active_only else full or not historical)]
     if on_records:
         # List status is official, while this projection never permits unlocks.
         selected.sort(key=lambda raw: _state(raw)[0] != 'active')
@@ -171,6 +217,30 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
     for index, raw in enumerate(selected, 1):
         if progress:
             progress(f"正在核对订单详情 · {index}/{len(selected)}")
+        key = (_history_key(api, raw) if use_history_cache and monitor_ids is None
+               and not active_only and _state(raw)[0] in ('ended', 'cancelled') else None)
+        persistent_key = _history_key(api, raw)
+        persistent_key = persistent_key.hex() if persistent_key and saved_history is not None else None
+        historical = (_state(raw)[0] in ('ended', 'cancelled') or
+                      raw.get('audit_status') in (4, '4') and raw.get('audit_status_text') == '未核销')
+        cached = None
+        if reuse_saved and historical and persistent_key:
+            try:
+                cached = tuple(OfficialOrder(**row) for row in saved_history.get(persistent_key, ())) or None
+                if cached and any(row.state == 'active' for row in cached):
+                    cached = None
+            except (TypeError, ValueError):
+                cached = None
+        if cached is None:
+            cached = _cached_history(key) if key else None
+        if cached is not None:
+            records.extend(cached)
+            used_cache = True
+            if persistent_key: saved_updates[persistent_key] = [asdict(row) for row in cached]
+            if on_records:
+                on_records(tuple(records) + tuple(_record(raw, {}) for raw in selected[index:]))
+            continue
+        first_record = len(records)
         try:
             res = api.order_details(_text(raw.get('order_id')), _text(raw.get('order_num')))
             if not isinstance(res, dict) or res.get('status') != 1 or not isinstance(res.get('data'), dict):
@@ -189,9 +259,13 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
                 # payload.status belongs to the header, never to a court.
                 context = {key:value for key,value in payload.items() if key not in ('status','details')}
                 record = _record(raw, {**context, **d})
-                if monitor_ids is not None and record.state == 'active' and not record.date:
+                if (monitor_ids is not None or active_only) and record.state == 'active' and not record.date:
                     complete = False
                 records.append(record)
+            if key:
+                _store_history(key, records[first_record:])
+            if historical and persistent_key and records[first_record:] and not any(row.state == 'active' for row in records[first_record:]):
+                saved_updates[persistent_key] = [asdict(row) for row in records[first_record:]]
         except OrdersError:
             raise
         except Exception:
@@ -201,4 +275,9 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
             on_records(tuple(records) + tuple(_record(raw, {}) for raw in selected[index:]))
     if not complete and not warning:
         warning = '官方订单详情不全；保留防重，请人工核对'
-    return OrderSnapshot(tuple(records), complete, page, warning, len(selected) != len(pending))
+    if complete and saved_history is not None:
+        saved_history.clear()
+        saved_history.update(saved_updates)
+    if used_cache and not warning:
+        warning = "已保留上次查询的历史详情；需要核对时请刷新官方记录"
+    return OrderSnapshot(tuple(records), complete, page, warning, used_cache or len(selected) != len(pending))

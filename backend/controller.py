@@ -156,7 +156,7 @@ class Bridge:
             has_session=a.client is not None,login_pending=bool(a.login_process),
             busy=a.busy,draining=a.draining,queued_action=a.queued_action,monitoring=a.monitoring,submitting=a.submitting,
             dates=a.target_dates if a.monitoring else [(date.today()+timedelta(days=i)).isoformat() for i in range(2)],
-            date=a.date.get(),both_days=a.both_days.get(),poll_seconds=a.poll_seconds,priority=a.selection.priority,
+            date=a.date.get(),both_days=a.both_days.get(),poll_seconds=a.poll_seconds,monitor_start=a.monitor_start_var.get(),priority=a.selection.priority,
             times=sorted(a.selection.times),day_times=f.day_times,stopped=sorted(f.stopped),completed=sorted(a.completed_dates),
             court=court,catalog=self.sports.directory,cancelling=self.sports.cancelling,presets=self.sports.presets(),
             daily_limit=a.daily_limit() if a.client else True,
@@ -232,12 +232,14 @@ class Bridge:
                 if key in request and request[key] not in days:raise ValueError('日期不在当前场次列表')
             if 'both_days' in request and not isinstance(request['both_days'],bool):raise ValueError('开关格式错误')
             seconds=self.module['parse_poll_seconds'](request.get('poll_seconds',a.poll_seconds))
+            monitor_start=self.module['parse_monitor_start'](request.get('monitor_start',a.monitor_start_var.get()))
             base=f.day_times.get(request.get('day'),{}) if request.get('day') and not f.shared_times.get() else {}
             priority=request.get('priority',base.get('priority',a.selection.priority))
             if priority not in ('latest','earliest'):raise ValueError('优先级格式错误')
             times=request.get('times',base.get('times',sorted(a.selection.times)))
             if not isinstance(times,list) or any(not isinstance(t,str) or t not in {s.time for s in a.slots}|a.selection.times for t in times):raise ValueError('时段不在当前列表')
             a.poll_seconds_var.set(str(seconds));a.poll_seconds=seconds
+            a.monitor_start_var.set(monitor_start)
             if 'date' in request:a.date.set(request['date'])
             if 'both_days' in request:a.both_days.set(request['both_days'])
             if request.get('day'):
@@ -324,6 +326,9 @@ class Bridge:
                 from tkinter import messagebox
                 self.sports.cancel_order(request.get("key"),messagebox.askyesno)
             else:self.sports.catalog(action,request)
+        elif action=='orders_open':
+            if not self.sports.cancelling and not f.orders.loading:
+                f.orders.open_cached()
         elif action=='orders_refresh':
             if self.sports.cancelling:raise ValueError("取消结果核对中")
             self.sports.cancel_message=""

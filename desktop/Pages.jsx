@@ -271,7 +271,7 @@ function Plan({ s, run, busy }) {
           <ExceptionPicker value={v.exceptions} onChange={value=>set("exceptions",value)}
             disabled={busy} blockedDates={Object.keys(p.day_rules || {}).filter(day=>day.includes("-"))}/>
           <p className="p-note">
-            开放时刻需要按场馆实际规则设置，07:00 仅为示例。
+            每天运动 07:00 开放预约。计划按这里设置的北京时间独立执行。
           </p>
           <Actions>
             <button className="primary" disabled={busy} type="submit">
@@ -371,7 +371,7 @@ function Orders({ s, run, busy }) {
   useEffect(() => setDetail(null), [JSON.stringify(records)]);
   useEffect(() => {
     if (s.has_session && !s.offline && !s.verify && !s.cancelling && !o.loading)
-      run("orders_refresh");
+      run("orders_open");
   }, [s.has_session]);
   return (
     <div className="p-stack">
@@ -396,7 +396,7 @@ function Orders({ s, run, busy }) {
       </div>
       <p className="p-status" role="status">
         {o.cancel_message && <strong>{o.cancel_message}　</strong>}
-        {o.status || "请刷新官方记录，以学校返回结果为准。"}
+        {o.status || "优先显示上次查询记录，新增和状态变化的预约会自动补全。"}
       </p>
       <div className="p-card p-orders">
         {!records.length ? (

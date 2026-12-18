@@ -466,19 +466,26 @@ class Booking:
                 # 已持久化 unknown，仍能防重。实际预约成功必须交给调用方通知。
                 pass
 
-    def fetch_orders(self):
+    def fetch_orders(self, *, active_only=False):
         from orders import fetch_orders
         with self._lock:
-            return fetch_orders(self.api)
+            return fetch_orders(self.api, active_only=active_only)
 
     def reconcile_monitor(self, progress=None):
         """Check all pages, expanding the entire history for potential unlocks."""
         from orders import fetch_orders
         with self._lock:
             with self._db() as db:
+                # A resolved legacy entry remains as migration evidence. It no
+                # longer owns a lock in multi-slot mode. Including its cancelled
+                # identifier here would expand every poll to the entire history.
+                legacy_filter = (" AND NOT EXISTS (SELECT 1 FROM order_legacy_resolved r "
+                                 "WHERE r.account=o.account AND r.day=o.day "
+                                 "AND r.slot_time=m.slot_time AND r.area_id=m.area_id "
+                                 "AND COALESCE(r.order_id,'')=COALESCE(m.order_id,''))") if self.multi else ""
                 locked_ids = {row[0] for row in db.execute(
-                    "SELECT order_id FROM order_meta JOIN orders USING(account,day) "
-                    "WHERE account=? AND order_id<>''", (self.account,))}
+                    "SELECT m.order_id FROM order_meta m JOIN orders o USING(account,day) "
+                    "WHERE o.account=? AND m.order_id<>''" + legacy_filter, (self.account,))}
                 if self.multi:
                     locked_ids.update(row[0] for row in db.execute("SELECT order_id FROM order_slots WHERE account=? AND order_id<>''", (self.account,)))
                     self._unattributed_schema(db)

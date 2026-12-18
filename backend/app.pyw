@@ -22,7 +22,43 @@ from log_window import LogWindow
 
 DEFAULT_TIME = "19:30-21:00"
 DEFAULT_POLL_SECONDS = 10
+DEFAULT_MONITOR_START = "07:00"
 PRIORITY_LABELS = {"latest": "较晚优先", "earliest": "较早优先"}
+
+
+def parse_monitor_start(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+        raise SafeError("每天开始预约时间请输入 HH:MM，范围为 00:00 至 23:59")
+    return value
+
+
+def monitor_wait_seconds(start, moment):
+    from policies import BEIJING
+    moment = moment.replace(tzinfo=BEIJING) if moment.tzinfo is None else moment.astimezone(BEIJING)
+    hour, minute = map(int, parse_monitor_start(start).split(":"))
+    opening = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return max(0, (opening - moment).total_seconds())
+
+
+class MonitorStartGuard:
+    """Check the daily opening again at booking's cancellation boundaries."""
+    def __init__(self, event, start, clock):
+        self.event, self.start, self.clock = event, start, clock
+
+    def is_set(self):
+        return self.event.is_set() or monitor_wait_seconds(self.start, self.clock()) > 0
+
+    def set(self):
+        self.event.set()
+
+    def wait(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + max(0, timeout)
+        while not self.is_set():
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return self.is_set()
+            self.event.wait(.02 if remaining is None else min(.02, remaining))
+        return True
 
 
 def parse_poll_seconds(value):
@@ -99,10 +135,16 @@ class App(tk.Tk):
         self.task_started = time.monotonic()
         self.task_mode = "monitor"
         self.last_poll_clock = None
+        self.last_validation_clock = None
         self.storage_load = lambda name: load(name)
         self.storage_save = lambda name,data: save(name,data)
         settings = load("settings")
         self.settings = settings if isinstance(settings, dict) else {}
+        try:
+            start_time = parse_monitor_start(self.settings.get("monitor_start", DEFAULT_MONITOR_START))
+        except SafeError:
+            start_time = DEFAULT_MONITOR_START
+        self.monitor_start_var = tk.StringVar(self, value=start_time)
         try:
             self.poll_seconds = parse_poll_seconds(self.settings.get("poll_seconds", DEFAULT_POLL_SECONDS))
         except SafeError:
@@ -205,6 +247,12 @@ class App(tk.Tk):
         self.priority_box = ttk.Combobox(interval_row, textvariable=self.priority_var,
                                         values=list(PRIORITY_LABELS.values()), state="readonly", width=11)
         self.priority_box.pack(side="left", padx=12)
+        start_row = ttk.Frame(body)
+        start_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(start_row, text="每天开始预约（北京时间）").pack(side="left")
+        self.monitor_start_entry = ttk.Entry(start_row, textvariable=self.monitor_start_var, width=10)
+        self.monitor_start_entry.pack(side="left", padx=12)
+        ttk.Label(start_row, text="默认 07:00，开始后自动等待开放").pack(side="left")
         self.hint = ttk.Label(body, text="请先登录，再读取场馆时段", wraplength=740)
         self.hint.pack(anchor="w", pady=6)
         container = ttk.Frame(body)
@@ -305,7 +353,13 @@ class App(tk.Tk):
                 result = fn()
                 self.events.put((done, result, None, notice_lane))
             except Exception as exc:
-                logger.exception("后台操作失败 type=%s", type(exc).__name__)
+                from orders import OrdersError
+                if isinstance(exc, Cancelled) or isinstance(exc, OrdersError) and exc.kind == 'cancelled':
+                    logger.info("后台操作已取消 type=%s", type(exc).__name__)
+                elif isinstance(exc, RetryLater):
+                    logger.info("后台操作等待重试 type=%s", type(exc).__name__)
+                else:
+                    logger.exception("后台操作失败 type=%s", type(exc).__name__)
                 self.events.put((done, None, exc, notice_lane))
         threading.Thread(target=run, daemon=True).start()
         return True
@@ -382,6 +436,7 @@ class App(tk.Tk):
         except SafeError:
             seconds = self.poll_seconds
         settings = dict(self.settings)
+        settings["monitor_start"] = parse_monitor_start(self.monitor_start_var.get())
         if hasattr(self, "features"):
             settings.update(self.features.settings())
         settings.update({"hook": self.hook.get().strip(), "secret": self.secret.get().strip(),
@@ -432,7 +487,10 @@ class App(tk.Tk):
 
         def loaded(slots, error):
             self.refreshed(slots, error)
-            if error or (not slots and self.badminton_mode() != "court") or not eligible():
+            if error or not eligible():
+                return
+            before_open = self.monitor_wait_seconds() > 0
+            if not slots and self.badminton_mode() != "court" and not before_open:
                 return
             saved = self.storage_load("task_snapshot") or {}
             if self.features.auto_resume.get() and saved.get("dates") and not saved.get("stopped"):
@@ -446,12 +504,14 @@ class App(tk.Tk):
             if not self.both_days.get():
                 previous = saved.get("dates") or []
                 day = self.settings.get("single_date") or (previous[0] if len(previous) == 1 else "")
-                if day not in days or (self.badminton_mode() != "court" and not any(slot.date == day for slot in slots)):
+                if day not in days or (not before_open and self.badminton_mode() != "court" and not any(slot.date == day for slot in slots)):
                     self.status.set("请重新选择单日预约日期后开始预约")
                     return
                 days = [day]
                 self.date.set(day)
                 self.render()
+            elif before_open and not self.date.get():
+                self.date.set(days[0])
             if self.badminton_mode() != "court" and not any(self.task_times(day) for day in days):
                 self.status.set("未选择时段，未自动开始预约")
                 return
@@ -626,7 +686,7 @@ class App(tk.Tk):
 
     def controls(self, render_slots=True):
         active = self.monitoring or self.submitting or bool(self.login_process)
-        for widget in (self.start_button, self.refresh_button, self.login_button, self.hook_entry, self.secret_entry, self.poll_seconds_entry):
+        for widget in (self.start_button, self.refresh_button, self.login_button, self.hook_entry, self.secret_entry, self.poll_seconds_entry, self.monitor_start_entry):
             widget.configure(state="disabled" if active else "normal")
         self.both_days_check.configure(state="disabled" if active else "normal")
         self.date_box.configure(state="disabled" if active else "readonly")
@@ -656,6 +716,9 @@ class App(tk.Tk):
         self.run_deadline=context.get("deadline")
         self.task_mode=context.get("mode","monitor")
         self.last_poll_clock=None
+        self.last_validation_clock=None
+        self._preflight_armed_day=None
+        self._preflight_done_day=None
         dates_for_selection=[calendar_date.today().isoformat(),(calendar_date.today()+timedelta(days=1)).isoformat()] if self.both_days.get() else [self.date.get()]
         has_times=self.badminton_mode() == "court" or bool(self.selection.times) or any(self.features.day_times.get(day,{}).get("times") for day in dates_for_selection)
         if not self.client or not self.date.get() or not has_times:
@@ -714,6 +777,9 @@ class App(tk.Tk):
                 return
             self.initializing = False
             self.features.last_login_check=time.monotonic()
+            self.last_validation_clock=(time.time(),time.monotonic())
+            if self.monitor_wait_seconds() > 0:
+                self._preflight_done_day=self.features.current_time().date().isoformat()
             self.solver = solver
             self.poll()
 
@@ -731,10 +797,42 @@ class App(tk.Tk):
             if generation != self.generation or not self.monitoring or not self.initializing:
                 return
             self.timer = None
+            if self.wait_for_monitor_start(begin_check, preparing=True):
+                return
             self.status.set("正在验证学校登录…" if type(client) is Booking else "正在准备自动预约…")
             if self.work(initialize, loaded) is False:
                 self.timer=self.after(300,begin_check)
+        self._begin_monitor_check = begin_check
         begin_check()
+
+    def monitor_wait_seconds(self, moment=None):
+        if self.task_mode == "scheduled":
+            return 0
+        return monitor_wait_seconds(self.monitor_start_var.get(), moment or self.features.current_time())
+
+    def wait_for_monitor_start(self, callback, preparing=False):
+        seconds = self.monitor_wait_seconds()
+        if seconds <= 0:
+            return False
+        day = self.features.current_time().date().isoformat()
+        if seconds > 10:
+            self._preflight_armed_day = day
+        ready = (getattr(self, "_preflight_armed_day", None) == day
+                 and getattr(self, "_preflight_done_day", None) != day)
+        if ready and seconds <= 60 and not self.busy:
+            if preparing:
+                return False
+            initialize = getattr(self, "_begin_monitor_check", None)
+            if initialize:
+                self.initializing = True
+                initialize()
+                return True
+        self.status.set(f"等待北京时间 {self.monitor_start_var.get()} 开始预约，可随时停止")
+        if self.timer:
+            self.after_cancel(self.timer)
+        delay = seconds - 60 if ready and seconds > 60 else seconds
+        self.timer = self.after(max(1, min(30000, int(delay * 1000))), callback)
+        return True
 
     def stop(self, manual=True, pause_plan=True):
         self._queued_request = None
@@ -785,13 +883,22 @@ class App(tk.Tk):
             self.features.event("missed_plan","计划允许的等待窗口已结束")
             self.stop(manual=False); self.status.set("计划允许的等待窗口已结束")
             return
+        if self.wait_for_monitor_start(self.poll):
+            return
         if self.features.continuous.get() and self.target_dates and all(day in self.completed_dates or day in self.features.stopped for day in self.target_dates):
             self.timer = self.after(60000,self.poll)
             return
         generation = self.generation
         moment=(time.time(),time.monotonic())
         previous=self.last_poll_clock
-        resume_check=bool(previous and (moment[1]-previous[1]>max(60,self.poll_seconds*3) or abs((moment[0]-previous[0])-(moment[1]-previous[1]))>5)) or self.network_failures>0
+        validated=getattr(self,"last_validation_clock",None)
+        validation_is_newer=bool(validated and (not previous or validated[1] > previous[1]))
+        if validation_is_newer:
+            previous=validated
+        # A completed order check provides a newer resume baseline than the
+        # preceding poll. Its duration must not itself trigger another check.
+        grace=90 if validation_is_newer else 60
+        resume_check=bool(previous and (moment[1]-previous[1]>max(grace,self.poll_seconds*3) or abs((moment[0]-previous[0])-(moment[1]-previous[1]))>5)) or self.network_failures>0
         client=self.client
         self.status.set("正在查询所选场次…")
 
@@ -807,6 +914,9 @@ class App(tk.Tk):
             if self.network_failures>=3:self.features.event("network_recovered","网络已恢复")
             self.network_failures = 0
             self.last_poll_clock=(time.time(),time.monotonic())
+            if resume_check and type(client) is Booking:
+                self.features.last_login_check=time.monotonic()
+                self.last_validation_clock=self.last_poll_clock
             self.slots = slots
             self.features.record(slots)
             self.attempted_dates = set()
@@ -878,6 +988,8 @@ class App(tk.Tk):
 
     def advance(self, generation):
         if generation != self.generation or not self.monitoring or self.busy or self.submitting:
+            return
+        if self.wait_for_monitor_start(self.poll):
             return
         dates = self.target_dates or [self.target_date]
         # 本地防重记录先过滤，每轮暂时失败的日期留到下一轮再试。
@@ -979,6 +1091,8 @@ class App(tk.Tk):
         if generation != self.generation or not self.monitoring:
             return
         if self.submitting:return
+        if self.wait_for_monitor_start(self.poll):
+            return
         if self.busy:
             self.defer_poll(generation)
             return
@@ -991,6 +1105,8 @@ class App(tk.Tk):
         booking_client=self.client
         from policies import SubmissionGuard
         cancel = SubmissionGuard(self.cancel_event, slot, self.features.stopped, self.features.policy, day_versions=self.features.day_versions) if type(self.client) is Booking else self.cancel_event
+        if type(self.client) is Booking and self.task_mode != "scheduled":
+            cancel = MonitorStartGuard(cancel, self.monitor_start_var.get(), self.features.current_time)
 
         def done(_result, error):
             if self._submission_token is not token:return
@@ -1030,7 +1146,7 @@ class App(tk.Tk):
                 self.slot_locks.setdefault(slot.date,{})[slot.time]="success"
                 if self.client is booking_client:
                     self.features.orders.add_receipt(slot,booking_client.account)
-                    self.features.orders.refresh()
+                    self.features.orders.refresh(active_only=True)
             else:
                 self.completed_dates.add(slot.date)
             if self.daily_limit(booking_client):

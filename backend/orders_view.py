@@ -9,10 +9,12 @@ from orders import OrdersError, OfficialOrder
 
 class OrdersView(ttk.Frame):
     PAGE_SIZE = 20
-    def __init__(self, parent, booking_provider, run_async, on_reconciled=None, reader_factory=None):
+    def __init__(self, parent, booking_provider, run_async, on_reconciled=None, reader_factory=None, history_load=None):
         super().__init__(parent, padding=8)
         self.provider, self.run_async = booking_provider, run_async
         self.reader_factory = reader_factory
+        self.history_load = history_load or (lambda name: {})
+        self._keep_history = False
         self._cancel = threading.Event()
         self._updates = queue.Queue()
         self._receipts = ()
@@ -77,6 +79,8 @@ class OrdersView(ttk.Frame):
         self.refresh_button.configure(state='normal')
 
     def _merge(self, records):
+        if self._keep_history:
+            records = self._with_history(records)
         self._official = tuple(records)
         def matches(receipt, row):
             if receipt.order_id and row.order_id:
@@ -107,6 +111,34 @@ class OrdersView(ttk.Frame):
         self._receipts = tuple(r for r in self._receipts if sum(matches(r,o) for o in records) != 1)
         self.records = self._receipts + self._official
         self.render()
+
+    def _with_history(self, records):
+        incoming = tuple(records)
+        ids = {row.order_id for row in incoming if row.date or row.state == 'active'}
+        retained = tuple(row for row in self._official if row.state != 'active' and row.order_id not in ids)
+        retained_ids = {row.order_id for row in retained}
+        return retained + tuple(row for row in incoming if row.date or row.order_id not in retained_ids)
+
+    def open_cached(self):
+        booking = self.provider()
+        if booking is None:
+            self.clear_account()
+            self.status.set('请先登录')
+            return
+        if self.account != booking.account:
+            self.clear_account()
+            self.account = booking.account
+        try:
+            saved = self.history_load('orders-history-' + booking.account) or {}
+            entries = saved.get('records', ()) or [row for values in saved.get('details', {}).values() for row in values]
+            records = tuple(OfficialOrder(**row) for row in entries)
+            ids = {row.order_id for row in self._official}
+            self._merge(self._official + tuple(row for row in records if row.state != 'active' and row.order_id not in ids))
+        except (OSError, TypeError, ValueError, AttributeError):
+            pass
+        if self.loading:
+            return
+        self.refresh(cached=True)
 
     def add_receipt(self, slot, account):
         current = self.provider()
@@ -147,13 +179,14 @@ class OrdersView(ttk.Frame):
             self.after_cancel(self._timer)
             self._timer = None
 
-    def refresh(self):
+    def refresh(self, *, active_only=False, cached=False):
         booking=self.provider()
         if booking is None:
             self.clear_account();self.status.set('请先登录');return
         self._cancel.set()
         self._cancel = cancelled = threading.Event()
         self.loading = True
+        self._keep_history = True
         self.generation+=1
         generation=self.generation
         if self.account != booking.account:
@@ -175,10 +208,24 @@ class OrdersView(ttk.Frame):
                 return
             self.on_reconciled(result)
             snapshot=result.snapshot
+            saver = getattr(read, 'save_history', None) if self.reader_factory else None
+            save_warning = ''
+            if callable(saver):
+                try:
+                    saver()
+                except Exception:
+                    save_warning = '历史记录暂未保存，当前查询结果仍可查看。'
+            # Partial/automatic reads never erase previously displayed history.
+            self._keep_history = active_only or not snapshot.complete
             self._merge(snapshot.records)
-            self.status.set(f'有效场次 {snapshot.active_count}；共 {len(snapshot.records)} 场，读取 {snapshot.pages} 页。'+(snapshot.warning or ('暂无记录' if not self.records else '官方核对完成')))
+            self.status.set(f'有效场次 {snapshot.active_count}；共 {len(snapshot.records)} 场，读取 {snapshot.pages} 页。'+(save_warning or snapshot.warning or ('已保留历史记录，仅同步当前预约' if active_only else '暂无记录' if not self.records else '官方核对完成')))
         if self.reader_factory:
-            read = self.reader_factory(booking)
+            if active_only:
+                read = self.reader_factory(booking, active_only=True)
+            elif cached:
+                read = self.reader_factory(booking, cached=True)
+            else:
+                read = self.reader_factory(booking)
             def work():
                 def progress(_text):
                     if cancelled.is_set():
@@ -191,7 +238,7 @@ class OrdersView(ttk.Frame):
                 guard = getattr(read, 'safe_to_unlock', None)
                 with booking._lock if guard else nullcontext():
                     progress('')
-                    if guard and not guard():
+                    if cached or guard and not guard():
                         snapshot = replace(snapshot,history_omitted=True)
                     return booking.reconcile_orders(snapshot)
         else:

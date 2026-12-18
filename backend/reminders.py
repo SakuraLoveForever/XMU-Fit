@@ -121,7 +121,7 @@ class ReminderService:
             book=self.booking_factory() if self.booking_factory else self._source_booking
             if book is None:return 'disabled'
             if book.account!=metadata['account']:return 'terminal'
-            snapshot=book.fetch_orders()
+            snapshot=self._official_snapshot(book)
             if not snapshot.complete:return 'wait'
             # A slow official check or an earlier channel can cross the entry-time boundary.
             current=max(anchor+timedelta(seconds=time.monotonic()-began),self._moment())
@@ -133,6 +133,14 @@ class ReminderService:
                 return 'allow' if order.state=='active' else 'wait'
             return 'terminal'
         except Exception:return 'wait'
+
+    @staticmethod
+    def _official_snapshot(booking):
+        # Reminder delivery never needs terminal history and never unlocks bookings.
+        from booking import Booking
+        if isinstance(booking, Booking):
+            return booking.fetch_orders(active_only=True)
+        return booking.fetch_orders()
 
     def check_async(self,booking,*,now=None,hook='',secret=''):
         if self.closed.is_set() or not self.enabled or booking is None:return False
@@ -153,7 +161,7 @@ class ReminderService:
         current=self._moment(now);check_began=time.monotonic()
         self._source_booking=booking;self._source_account=booking.account
         try:
-            snapshot=booking.fetch_orders()
+            snapshot=self._official_snapshot(booking)
             if not snapshot.complete:
                 self.status='官方分页或详情不全；本轮不提醒';return
             for order in snapshot.records:

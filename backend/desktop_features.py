@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import queue
 import re
+import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 from auth import load, save
@@ -102,7 +103,7 @@ class DesktopFeatures:
         ttk.Button(pages["运行日志"], text="打开运行日志 / 成功记录 / 异常", command=app.show_logs).pack(anchor="w", padx=16, pady=16)
         try:
             from orders_view import OrdersView
-            self.orders = OrdersView(pages["我的预约"], lambda: app.client, app.background, reader_factory=self.orders_reader)
+            self.orders = OrdersView(pages["我的预约"], lambda: app.client, app.background, reader_factory=self.orders_reader, history_load=app.storage_load)
             self.orders.on_reconciled=self.apply_reconciliation
             self.orders.pack(fill="both", expand=True)
         except ImportError:
@@ -115,11 +116,17 @@ class DesktopFeatures:
             self.identity = None
         self.timer = app.after(1000, self.tick)
 
-    def orders_reader(self, booking):
+    def orders_reader(self, booking, *, active_only=False, cached=False):
         # Capture immutable credentials on the Tk thread. This private HTTP
         # session never changes the booking client's stadium context or lock.
         snapshot = self._reminder_session
         generation = self.app.generation
+        cache_name = 'orders-history-' + booking.account
+        try:
+            saved = self.app.storage_load(cache_name) or {}
+        except (OSError, ValueError, TypeError):
+            saved = {}
+        details = dict(saved.get('details', {})) if isinstance(saved.get('details'), dict) else {}
         def read(progress, on_records):
             from orders import fetch_orders, OrdersError
             from xdty_booking.api import ApiClient, XdtyApi
@@ -128,7 +135,15 @@ class DesktopFeatures:
             client = ApiClient()
             try:
                 client.set_session_token(snapshot.sid)
-                return fetch_orders(XdtyApi(client,snapshot.uid),progress=progress,on_records=on_records)
+                result = fetch_orders(XdtyApi(client,snapshot.uid),progress=progress,on_records=on_records,
+                                    monitor_ids=set() if active_only else None,
+                                    saved_history=None if active_only else details,
+                                    reuse_saved=cached)
+                if result.complete and not active_only:
+                    if progress: progress('正在保存已查询的历史记录…')
+                    # Commit only on the Tk callback after generation/account checks.
+                    read.save_history = lambda: self.app.storage_save(cache_name, {'details': details})
+                return __import__("dataclasses").replace(result, history_omitted=True) if cached else result
             finally:
                 client.session.close()
         read.safe_to_unlock = lambda: (self.app.generation == generation and
@@ -155,7 +170,7 @@ class DesktopFeatures:
         self.app._session()
         if not self.resume_paused():self.app.refresh()
         if hasattr(self, "orders"):
-            self.orders.refresh()
+            self.orders.open_cached()
 
     def resume_paused(self):
         saved=self.paused_run;app=self.app
@@ -228,7 +243,7 @@ class DesktopFeatures:
         box = ttk.Frame(page, padding=16)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="预约计划（北京时间）", style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(box, text="07:00 仅为上游示例，学校当前开放时间未核实。计划仅在程序运行时执行。", wraplength=560).pack(anchor="w", pady=8)
+        ttk.Label(box, text="每天 07:00 开放预约，可自定义开始时间。计划按所设时间执行，电脑和程序需要保持运行。", wraplength=560).pack(anchor="w", pady=8)
         self.mode = tk.StringVar(value=self.plan.mode)
         self.once = tk.StringVar(value=self.plan.once or (now()+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"))
         self.open_time = tk.StringVar(value=self.plan.open_time)
@@ -529,6 +544,8 @@ class DesktopFeatures:
         pending=self.pending_plan()
         active=self.app.monitoring or self.app.submitting
         summary='；'.join(f"{day} {'已完成' if day in self.app.completed_dates else '已停止' if day in self.stopped else '监控中'}" for day in self.app.target_dates) if active else ''
+        if self.app.monitoring and self.app.monitor_wait_seconds() > 0:
+            summary=f'等待北京时间 {self.app.monitor_start_var.get()} 开始预约'
         if not active and pending:summary=f'等待计划 {pending[0]:%m-%d %H:%M} → {pending[1]}'
         self.app.runtime.set_active(bool(active or pending),summary or '暂无授权任务')
 
@@ -591,7 +608,7 @@ class DesktopFeatures:
                 else:app.status.set("提前加载模型失败，开始任务时将重新检查")
             app.background(app.prepare_solver,warmed)
         from booking import Booking
-        if type(app.client) is Booking and app.monitoring and not app.initializing and not app.busy and time.monotonic()-self.last_login_check>=300:
+        if type(app.client) is Booking and app.monitoring and not app.initializing and not app.busy and app.monitor_wait_seconds() == 0 and time.monotonic()-self.last_login_check>=300:
             self.last_login_check=time.monotonic()
             generation=app.generation
             def validated(status,error):
@@ -599,7 +616,11 @@ class DesktopFeatures:
                 from booking import RetryLater
                 if isinstance(error,RetryLater):app.later(error)
                 elif error:app.failed(error)
-                else:app.account.configure(text="登录有效 · 最近验证 "+now().strftime("%H:%M:%S"))
+                else:
+                    if app.client is not client:return
+                    self.last_login_check=time.monotonic()
+                    app.last_validation_clock=(time.time(),time.monotonic())
+                    app.account.configure(text="登录有效 · 最近验证 "+now().strftime("%H:%M:%S"))
             client=app.client
             progress=app.monitor_progress(generation,client,app.cancel_event)
             app.work(lambda:self.validate_client(client,progress=progress),validated)

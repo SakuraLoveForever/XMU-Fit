@@ -263,6 +263,7 @@ function Lobby({ s, send, go }) {
         </div>
       )}
       <SportsPicker s={s} send={send} />
+      <MonitorStart s={s} send={send} />
       <section className="daily-limit" aria-label="每日预约数量">
         <label>
           <input type="checkbox" checked={dailyLimit} disabled={limitLocked}
@@ -331,6 +332,28 @@ function Lobby({ s, send, go }) {
         {s.monitoring ? "停止后仍须等待在途订单结果。" : ""}
       </p>
     </>
+  );
+}
+function MonitorStart({ s, send }) {
+  const saved = s.monitor_start || "07:00";
+  const [value, set] = useState(saved);
+  useEffect(() => set(saved), [saved]);
+  return (
+    <form className="monitor-start" onSubmit={async event => {
+      event.preventDefault();
+      const result = await send("selection", { monitor_start: value });
+      if (result) set(result.monitor_start);
+    }}>
+      <label>
+        <CalendarClock size={17} />
+        每日开始预约
+        <input type="time" step="60" required aria-label="每日开始预约时间"
+          value={value} disabled={locked(s)} onChange={event => set(event.target.value)} />
+        北京时间
+      </label>
+      <button disabled={locked(s) || value === saved} type="submit">保存时间</button>
+      <p>每天运动 07:00 开放。当前设置 {saved}，提前启动会等待到点，已过时间则立即监控。预约计划使用计划内的时间。</p>
+    </form>
   );
 }
 function CommandBar({ s, send, page, go }) {

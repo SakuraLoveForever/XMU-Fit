@@ -1,6 +1,8 @@
 import requests
 from typing import Optional, Dict, Any
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from diagnostics import logger, register_secrets
 
 
@@ -19,6 +21,22 @@ DEFAULT_HEADERS = {
     "accept-language": "zh-CN,zh;q=0.9",
     "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
 }
+
+
+def _retry_after_seconds(value):
+    """Return a safe numeric diagnostic without logging an arbitrary header."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdigit() and len(value) <= 10:
+        return int(value)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0, int((when - datetime.now(timezone.utc)).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 class ApiClient:
     """
@@ -71,7 +89,23 @@ class ApiClient:
         try:
             call = self.session.post if method == "POST" else self.session.get
             response = call(url, timeout=10, **kwargs)
-            logger.info("HTTP method=%s path=%s status=%s elapsed_ms=%.1f", method, route, response.status_code, (time.perf_counter()-started)*1000)
+            elapsed_ms = (time.perf_counter()-started)*1000
+            # requests measures elapsed until headers arrive. Include redirect
+            # hops so the remainder is not incorrectly attributed to the body.
+            try:
+                headers_ms = sum(item.elapsed.total_seconds() for item in [*response.history, response])*1000
+                headers_text = f"{headers_ms:.1f}"
+                after_headers_text = f"{max(0, elapsed_ms - headers_ms):.1f}"
+            except (AttributeError, TypeError, ValueError):
+                headers_text = after_headers_text = "unknown"
+            retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+            logger.info("HTTP method=%s path=%s status=%s elapsed_ms=%.1f headers_ms=%s after_headers_ms=%s retry_after_seconds=%s",
+                        method, route, response.status_code, elapsed_ms, headers_text, after_headers_text,
+                        retry_after if retry_after is not None else "unknown")
+            if response.status_code == 429 or retry_after is not None:
+                logger.warning("HTTP服务端退避信号 method=%s path=%s status=%s rate_limited=%s retry_after_seconds=%s",
+                               method, route, response.status_code, response.status_code == 429,
+                               retry_after if retry_after is not None else "unknown")
             return response
         except Exception:
             logger.exception("HTTP请求失败 method=%s path=%s elapsed_ms=%.1f", method, route, (time.perf_counter()-started)*1000)
