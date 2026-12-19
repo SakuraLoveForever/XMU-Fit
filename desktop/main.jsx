@@ -906,8 +906,9 @@ function App() {
   const queueActive = s.queue?.running || s.queue?.paused || s.queue?.busy;
   const controls = queueActive ? { ...s, busy: true } : s;
   const activeEngine = s.monitoring || queueActive;
+  const framedDemo = demoMode && !captureMode;
 
-  return (
+  const shellNode = (
     <div ref={shellRef} className="shell v-shell" data-reduce={reducedNow}>
       {/* 42px Frameless Optical Glass Titlebar */}
       <header className="titlebar" onMouseDown={startDrag}>
@@ -990,11 +991,11 @@ function App() {
             <i className={"acc-dot" + (s.has_session ? " on" : "")} aria-hidden="true" />
             <span>{s.account}</span>
           </button>
-          {(!browserMode || captureMode) && (
+          {(!browserMode || demoMode) && (
             <div className="win-controls" aria-label="窗口控制">
-              <button aria-label="最小化" title="最小化" onClick={() => call("win_minimize").catch(() => {})}><Minus size={13} /></button>
-              <button aria-label="最大化" title="最大化" onClick={() => call("win_maximize").catch(() => {})}><WinMax size={11} /></button>
-              <button className="win-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => call("win_close").catch(() => {})}><X size={13} /></button>
+              <button aria-label="最小化" title="最小化" onClick={() => !demoMode && call("win_minimize").catch(() => {})}><Minus size={13} /></button>
+              <button aria-label="最大化" title="最大化" onClick={() => !demoMode && call("win_maximize").catch(() => {})}><WinMax size={11} /></button>
+              <button className="win-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => !demoMode && call("win_close").catch(() => {})}><X size={13} /></button>
             </div>
           )}
         </div>
@@ -1114,6 +1115,21 @@ function App() {
           )}
         </div>
       </div>
+    </div>
+  );
+
+  if (!framedDemo) return shellNode;
+
+  return (
+    <div className="demo-stage">
+      <div className="demo-window">{shellNode}</div>
+      <footer className="demo-caption">
+        <span>XMU FIT {s.settings?.version || "v1.1.4"} · 1180×680 原生桌面窗口比例交互体验（离线模拟数据，无需账号）</span>
+        <span className="demo-caption-links">
+          <a href="https://github.com/SakuraLoveForever/XMU-Fit/releases/latest" target="_blank" rel="noreferrer">下载桌面版</a>
+          <a href="https://github.com/SakuraLoveForever/XMU-Fit" target="_blank" rel="noreferrer">GitHub 仓库</a>
+        </span>
+      </footer>
     </div>
   );
 }
