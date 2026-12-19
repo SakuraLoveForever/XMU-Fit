@@ -14,6 +14,7 @@ class OpeningPreflightTests(unittest.TestCase):
         fixture.WindowTests.setUp(self)
         self.app.client = Booking('isolated', 'offline', state_path=self.task_temp.name+'/orders.db')
         self.app.client.query = Mock(return_value=[])
+        self.app.client.warm_hot_path = Mock()
         self.app.features.validate_client = Mock()
         self.app.prepare_solver = Mock(return_value=Mock())
         self.app.advance = Mock()

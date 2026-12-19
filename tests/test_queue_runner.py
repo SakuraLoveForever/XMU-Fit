@@ -127,13 +127,13 @@ class QueueRunnerTests(unittest.TestCase):
         clock = now()
         self.task["deadline"] = (clock + timedelta(minutes=1)).replace(tzinfo=None).isoformat()
         with patch("queue_runner.now", return_value=clock) as current:
-            def query(*args):
-                if self.api.get_intervals.call_count == 3:
-                    current.return_value = clock + timedelta(minutes=1)
-                return self.api.get_intervals.return_value
-            self.api.get_intervals.side_effect = query
+            def solve(image):
+                current.return_value = clock + timedelta(minutes=1)
+                return "ABCD"
+            self.app.solver.solve.side_effect = solve
             self.attempt("retry")
         self.api.add_order.assert_not_called()
+        self.app.solver.solve.side_effect = None
         self.attempt("success")
 
     def test_stop_during_solver_and_late_success(self):
