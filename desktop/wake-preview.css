@@ -1,0 +1,303 @@
+/* Demo Tray-Wake High-Tech Animation Prototypes (A+C / B / C) */
+
+/* Base container inside .demo-window */
+.wake-ov {
+  position: absolute;
+  inset: 0;
+  z-index: 95;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+  --wk: #a980ff;
+  --wk-rgb: 169, 128, 255;
+}
+.wake-ov.is-live {
+  --wk: #5df2b8;
+  --wk-rgb: 93, 242, 184;
+}
+
+/* ---------- MODE A+C: Optical Shutter + Precision Reticle ---------- */
+.shell.is-wake-ac {
+  animation: wakeAcShell 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.shell.is-wake-ac > .titlebar {
+  animation: wakeStagger 300ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+}
+.shell.is-wake-ac > .shell-body > aside {
+  animation: wakeStaggerLeft 320ms cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
+}
+.shell.is-wake-ac > .shell-body > .workspace {
+  animation: wakeStagger 360ms cubic-bezier(0.16, 1, 0.3, 1) 95ms both;
+}
+
+.wake-ac-edge {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid rgba(var(--wk-rgb), 0.7);
+  box-shadow: inset 0 0 28px rgba(var(--wk-rgb), 0.14);
+  animation: wakeEdgeFade 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.wake-ac-slit {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(var(--wk-rgb), 0.75) 18%,
+    #ffffff 50%,
+    rgba(var(--wk-rgb), 0.75) 82%,
+    transparent 100%
+  );
+  box-shadow: 0 0 14px rgba(var(--wk-rgb), 0.85);
+}
+.wake-ac-slit-t {
+  top: 50%;
+  animation: wakeSlitUp 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.wake-ac-slit-b {
+  top: 50%;
+  animation: wakeSlitDown 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.wake-brackets i {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-color: rgba(255, 255, 255, 0.85);
+  border-style: solid;
+  border-width: 0;
+  animation: wakeBracketSnap 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.wb-tl { top: 18px; left: 18px; border-top-width: 1.5px; border-left-width: 1.5px; --bx: -10px; --by: -10px; }
+.wb-tr { top: 18px; right: 18px; border-top-width: 1.5px; border-right-width: 1.5px; --bx: 10px; --by: -10px; }
+.wb-bl { bottom: 18px; left: 18px; border-bottom-width: 1.5px; border-left-width: 1.5px; --bx: -10px; --by: 10px; }
+.wb-br { bottom: 18px; right: 18px; border-bottom-width: 1.5px; border-right-width: 1.5px; --bx: 10px; --by: 10px; }
+
+.wake-reticle {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #f4f1ff;
+  animation: wakeReticleFlash 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.wake-ov.is-live .wake-reticle {
+  color: #5df2b8;
+}
+.wake-reticle svg {
+  width: 96px;
+  height: 96px;
+  filter: drop-shadow(0 0 8px rgba(var(--wk-rgb), 0.55));
+}
+.wr-arc {
+  transform-origin: 60px 60px;
+  animation: spinCW 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.wake-reticle-tag {
+  font: 600 10.5px/1 Consolas, "Segoe UI Variable", monospace;
+  letter-spacing: 0.16em;
+  color: #e8e2ff;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(8, 6, 18, 0.72);
+  border: 1px solid rgba(var(--wk-rgb), 0.45);
+}
+
+/* ---------- MODE B: Full Wireframe Blueprint -> Laser Materialization ---------- */
+.shell.is-wake-b {
+  animation: wakeBShellReveal 640ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.wake-ov-b {
+  animation: wakeBOvFade 680ms ease both;
+}
+.wake-bp {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 0 6px rgba(var(--wk-rgb), 0.5));
+}
+.bp-line {
+  fill: none;
+  stroke: rgba(var(--wk-rgb), 0.85);
+  stroke-width: 1.2;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: bpDraw 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.bp-d1 { animation-delay: 40ms; }
+.bp-d2 { animation-delay: 75ms; stroke: rgba(255, 255, 255, 0.65); }
+.bp-sub {
+  fill: none;
+  stroke: rgba(var(--wk-rgb), 0.32);
+  stroke-width: 0.8;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: bpDraw 220ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
+}
+.wake-laser {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 2%, rgba(var(--wk-rgb), 0.9) 20%, #ffffff 50%, rgba(var(--wk-rgb), 0.9) 80%, transparent 98%);
+  box-shadow:
+    0 0 18px 2px rgba(var(--wk-rgb), 0.9),
+    0 -28px 34px -4px rgba(var(--wk-rgb), 0.25);
+  animation: wakeLaserSweep 420ms cubic-bezier(0.22, 1, 0.36, 1) 170ms both;
+}
+.wake-bp-tag {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font: 600 11px/1 Consolas, "Segoe UI Variable", monospace;
+  letter-spacing: 0.16em;
+  color: #f4f1ff;
+  padding: 6px 14px;
+  border: 1px solid rgba(var(--wk-rgb), 0.55);
+  background: rgba(6, 5, 14, 0.78);
+  animation: wakeBpTagFade 560ms ease both;
+}
+
+/* ---------- MODE C: Minimal Obsidian Lift + Hairline Glint ---------- */
+.shell.is-wake-c {
+  transform-origin: center bottom;
+  animation: wakeCLift 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.shell.is-wake-c > .titlebar {
+  animation: wakeStagger 260ms cubic-bezier(0.16, 1, 0.3, 1) 20ms both;
+}
+.shell.is-wake-c > .shell-body > aside {
+  animation: wakeStaggerLeft 260ms cubic-bezier(0.16, 1, 0.3, 1) 45ms both;
+}
+.shell.is-wake-c > .shell-body > .workspace {
+  animation: wakeStagger 300ms cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
+}
+.wake-c-glint {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid transparent;
+  background: linear-gradient(125deg, transparent 22%, rgba(255, 255, 255, 0.22) 48%, rgba(var(--wk-rgb), 0.45) 54%, transparent 72%) border-box;
+  -webkit-mask: linear-gradient(#fff 0 0) padding-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  background-size: 260% 260%;
+  animation: wakeCGlint 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Demo Preview Switcher in Footer */
+.wake-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(188, 166, 255, 0.2);
+}
+.wake-switcher-lbl {
+  font-size: 10.5px;
+  color: #8e98b6;
+  padding: 0 4px 0 7px;
+}
+.wake-switcher button {
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #aeb8d4;
+}
+.wake-switcher button.is-on {
+  color: #ffffff;
+  background: rgba(139, 92, 246, 0.34);
+  border-color: rgba(192, 172, 255, 0.5);
+}
+
+/* Keyframes */
+@keyframes wakeAcShell {
+  0% { clip-path: inset(48.8% 0% 48.8% 0% round 14px); opacity: 0.45; }
+  100% { clip-path: inset(0% 0% 0% 0% round 14px); opacity: 1; }
+}
+@keyframes wakeSlitUp {
+  0% { transform: translateY(0) scaleX(0.15); opacity: 0; }
+  14% { transform: translateY(0) scaleX(1); opacity: 1; }
+  88% { transform: translateY(-338px) scaleX(1); opacity: 0.7; }
+  100% { transform: translateY(-340px) scaleX(1); opacity: 0; }
+}
+@keyframes wakeSlitDown {
+  0% { transform: translateY(0) scaleX(0.15); opacity: 0; }
+  14% { transform: translateY(0) scaleX(1); opacity: 1; }
+  88% { transform: translateY(338px) scaleX(1); opacity: 0.7; }
+  100% { transform: translateY(340px) scaleX(1); opacity: 0; }
+}
+@keyframes wakeBracketSnap {
+  0% { opacity: 0; transform: translate(calc(var(--bx) * -4), calc(var(--by) * -4)) scale(0.75); }
+  25% { opacity: 1; }
+  82% { opacity: 0.8; transform: translate(0, 0) scale(1); }
+  100% { opacity: 0; transform: translate(var(--bx), var(--by)) scale(1.04); }
+}
+@keyframes wakeReticleFlash {
+  0% { opacity: 0; transform: scale(0.72); }
+  22% { opacity: 1; transform: scale(1); }
+  68% { opacity: 0.92; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.16); }
+}
+@keyframes wakeEdgeFade {
+  0% { opacity: 0; }
+  25% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes wakeStagger {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes wakeStaggerLeft {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes bpDraw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes wakeBShellReveal {
+  0%, 26% { clip-path: inset(0% 0% 100% 0%); opacity: 0.15; }
+  92% { clip-path: inset(0% 0% 0% 0%); opacity: 1; }
+  100% { clip-path: inset(0% 0% 0% 0%); opacity: 1; }
+}
+@keyframes wakeLaserSweep {
+  0% { transform: translateY(-2px); opacity: 0; }
+  8% { opacity: 1; }
+  94% { opacity: 1; }
+  100% { transform: translateY(680px); opacity: 0; }
+}
+@keyframes wakeBOvFade {
+  0% { opacity: 1; background: rgba(5, 4, 11, 0.92); }
+  28% { opacity: 1; background: rgba(5, 4, 11, 0.7); }
+  80% { opacity: 0.85; background: rgba(5, 4, 11, 0.08); }
+  100% { opacity: 0; background: transparent; }
+}
+@keyframes wakeBpTagFade {
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  58% { opacity: 0.95; }
+  100% { opacity: 0; }
+}
+@keyframes wakeCLift {
+  0% { opacity: 0; transform: perspective(1200px) rotateX(6deg) translateY(18px) scale(0.965); }
+  100% { opacity: 1; transform: perspective(1200px) rotateX(0deg) translateY(0) scale(1); }
+}
+@keyframes wakeCGlint {
+  0% { opacity: 0; background-position: 0% 0%; }
+  25% { opacity: 1; }
+  100% { opacity: 0; background-position: 100% 100%; }
+}

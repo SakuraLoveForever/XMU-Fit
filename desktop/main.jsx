@@ -1,6 +1,7 @@
 import QueuePage from "./QueuePage";
 import Logs from "./Logs";
 import SportsPicker from "./SportsPicker";
+import { WAKE_MODES, WakeOverlay } from "./WakePreview";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
@@ -772,10 +773,33 @@ function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
   const [demoScale, setDemoScale] = useState(1);
+  const [wakeMode, setWakeMode] = useState("ac");
+  const [wakeRun, setWakeRun] = useState(0);
   const reducedNow = reduce || !!s?.verifyReduce;
+
+  const playWake = (nextMode = wakeMode) => {
+    const el = shellRef.current;
+    if (!el || el.dataset.reduce === "true") return;
+    setWakeMode(nextMode);
+    clearTimeout(unfoldTimer.current);
+    el.classList.remove("is-boot-unfold", "is-tray-unfold", "is-wake-ac", "is-wake-b", "is-wake-c");
+    void el.offsetWidth;
+    const cls = `is-wake-${nextMode}`;
+    const dur = nextMode === "b" ? 720 : nextMode === "c" ? 460 : 520;
+    el.classList.add(cls);
+    setWakeRun((n) => n + 1);
+    unfoldTimer.current = setTimeout(() => {
+      el.classList.remove(cls);
+      setWakeRun(0);
+    }, dur);
+  };
 
   useEffect(() => {
     window.__prepareUnfold = (kind) => {
+      if (framedDemo) {
+        playWake(wakeMode);
+        return;
+      }
       const el = shellRef.current;
       if (!el || el.dataset.reduce === "true") return;
       clearTimeout(unfoldTimer.current);
@@ -789,7 +813,7 @@ function App() {
       delete window.__prepareUnfold;
       clearTimeout(unfoldTimer.current);
     };
-  }, []);
+  }, [wakeMode]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -1179,10 +1203,30 @@ function App() {
   return (
     <div className="demo-stage" style={{ "--demo-scale": demoScale }}>
       <div className="demo-window-slot">
-        <div className="demo-window">{shellNode}</div>
+        <div className="demo-window">
+          {shellNode}
+          <WakeOverlay
+            mode={wakeMode}
+            runKey={wakeRun}
+            live={activeEngine}
+            page={nav.find((n) => n[0] === page)?.[1] || "预约大厅"}
+          />
+        </div>
       </div>
       <footer className="demo-caption">
-        <span>XMU FIT {s.settings?.version || "v1.1.4"} · 1180×680 原生桌面窗口比例交互体验（离线模拟数据，无需账号）</span>
+        <div className="wake-switcher" role="group" aria-label="托盘唤醒动画预览">
+          <span className="wake-switcher-lbl">唤醒预览</span>
+          {WAKE_MODES.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={wakeMode === id ? "is-on" : ""}
+              onClick={() => playWake(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <span className="demo-caption-links">
           <a href="https://github.com/SakuraLoveForever/XMU-Fit/releases/latest" target="_blank" rel="noreferrer">下载桌面版</a>
           <a href="https://github.com/SakuraLoveForever/XMU-Fit" target="_blank" rel="noreferrer">GitHub 仓库</a>
