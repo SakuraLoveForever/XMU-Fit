@@ -1091,6 +1091,48 @@ function App() {
             </div>
           </main>
 
+          {!demoMode && s.notice && !cmdOpen && (
+            <div className="cmd-overlay notice-overlay" role="dialog" aria-modal="true" aria-label={s.notice.title}>
+              <div className="v-glass cmd-box notice-box" onClick={(e) => e.stopPropagation()}>
+                <div className="notice-head">
+                  <span className={"notice-badge" + (s.notice.is_update ? " is-update" : "")}>
+                    {s.notice.is_update ? `UPDATE · v${s.notice.version}` : "ANNOUNCEMENT · 公告"}
+                  </span>
+                  <button aria-label="稍后提醒" onClick={() => send("notice_snooze", { id: s.notice.id })}>
+                    <X size={14} />
+                  </button>
+                </div>
+                <h3>{s.notice.title}</h3>
+                {s.notice.message && <p className="notice-msg">{s.notice.message}</p>}
+                <div className="notice-actions">
+                  {s.notice.is_update && (
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => {
+                        go("settings", "account");
+                        send("notice_update", { id: s.notice.id });
+                      }}
+                    >
+                      立即更新
+                    </button>
+                  )}
+                  {s.notice.url && (
+                    <button type="button" className="btn-ghost" onClick={() => send("notice_open", { id: s.notice.id })}>
+                      查看详情
+                    </button>
+                  )}
+                  <button type="button" className="btn-ghost" onClick={() => send("notice_snooze", { id: s.notice.id })}>
+                    稍后提醒
+                  </button>
+                  <button type="button" className="btn-ghost" onClick={() => send("notice_dismiss", { id: s.notice.id })}>
+                    {s.notice.is_update ? "不再提示" : "我知道了"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {cmdOpen && (
             <div className="cmd-overlay" role="dialog" aria-label="全息指令面板" onClick={() => setCmdOpen(false)}>
               <div className="v-glass cmd-box" onClick={(e) => e.stopPropagation()}>

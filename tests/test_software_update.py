@@ -9,7 +9,7 @@ from software_update import unpack_windows
 from update_install import replace_installation
 from unittest.mock import patch
 
-from software_update import PACKAGE, REPO, UpdateCheck
+from software_update import NoticeCenter, PACKAGE, REPO, UpdateCheck
 
 
 class UpdateTests(unittest.TestCase):
@@ -99,3 +99,72 @@ class UpdateTests(unittest.TestCase):
         check_same._fetch()
         self.assertNotIn("available", check_same.state)
         self.assertIn("已是最新版本", check_same.state["message"])
+
+
+class NoticeCenterTests(unittest.TestCase):
+    @patch("software_update.requests.get")
+    def test_update_notice_version_gating_and_tray_dedup(self, get):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "notice_state.json"
+            payload = {
+                "id": "v1.1.6",
+                "enabled": True,
+                "version": "1.1.6",
+                "title": "发现新版 v1.1.6",
+                "message": "新增更新弹窗。",
+                "url": f"https://github.com/{REPO}/releases/tag/v1.1.6",
+            }
+            get.return_value.json.return_value = payload
+            old = NoticeCenter("1.1.5", state_path=state)
+            old._fetch()
+            self.assertEqual(old.active["id"], "v1.1.6")
+            self.assertTrue(old.active["is_update"])
+            self.assertEqual(old.take_tray_alert(), ("发现新版 v1.1.6", "新增更新弹窗。"))
+            self.assertIsNone(old.take_tray_alert())
+
+            same = NoticeCenter("1.1.6", state_path=state)
+            same._fetch()
+            self.assertIsNone(same.active)
+
+    @patch("software_update.requests.get")
+    def test_standalone_announcement_snooze_dismiss_and_url_filter(self, get):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "notice_state.json"
+            get.return_value.json.return_value = {
+                "id": "ann-1",
+                "enabled": True,
+                "version": "",
+                "title": "系统维护提醒",
+                "message": "明早 07:00 放场时间调整。",
+                "url": "javascript:alert(1)",
+            }
+            center = NoticeCenter("1.1.5", state_path=state)
+            center._fetch()
+            self.assertFalse(center.active["is_update"])
+            self.assertEqual(center.active["url"], "")
+            center.snooze("ann-1")
+            self.assertIsNone(center.active)
+            # Snooze is session-only; restarting sees it again.
+            restarted = NoticeCenter("1.1.5", state_path=state)
+            restarted._fetch()
+            self.assertEqual(restarted.active["id"], "ann-1")
+            # Dismiss persists across restarts.
+            restarted.dismiss("ann-1")
+            self.assertIsNone(restarted.active)
+            restarted_again = NoticeCenter("1.1.5", state_path=state)
+            restarted_again._fetch()
+            self.assertIsNone(restarted_again.active)
+
+    @patch("software_update.requests.get")
+    def test_disabled_notice_stays_hidden(self, get):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "notice_state.json"
+            get.return_value.json.return_value = {
+                "id": "off-1",
+                "enabled": False,
+                "title": "不应显示",
+                "message": "内容",
+            }
+            center = NoticeCenter("1.1.5", state_path=state)
+            center._fetch()
+            self.assertIsNone(center.active)

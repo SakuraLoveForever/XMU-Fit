@@ -134,8 +134,33 @@ class Bridge:
             self.visible = False
         if not offline and self.app.client and self.f.identity:
             self.app.after(500, self._auto_validate_login)
+        from software_update import NoticeCenter
+        self.notice = NoticeCenter(self.update.version)
+        if not offline:
+            self.app.after(8000, self._check_notice)
         if offline:
             self.seed_slots()
+
+    def _check_notice(self):
+        if self.offline or self.closed or getattr(self.app, '_closing', False):
+            return
+        self.notice.check()
+        self.app.after(2000, lambda: self._flush_notice_tray(8))
+        self.app.after(6 * 3600 * 1000, self._check_notice)
+
+    def _flush_notice_tray(self, remaining=0):
+        if self.offline or self.closed or getattr(self.app, '_closing', False):
+            return
+        alert = self.notice.take_tray_alert()
+        if alert:
+            title, text = alert
+            try:
+                self.runtime.notify(title, text, sound=False)
+            except Exception:
+                pass
+            return
+        if remaining > 0 and self.notice._checking:
+            self.app.after(1500, lambda: self._flush_notice_tray(remaining - 1))
 
     def _auto_validate_login(self):
         if (not self.offline and not self.app._closing and self.app.client
@@ -248,6 +273,7 @@ class Bridge:
             stats={'text':f.stats_view.text.get('1.0','end-1c'),'days':f.stats_view.days,'retention':f.stats_view.retention.get()},settings=settings,
             logs=log_texts,log_rows={key:parse_logs(value) for key,value in log_texts.items()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
             diagnostics={'running':bool(self._diag and self._diag.running),'records':[{'time':time.strftime('%H:%M:%S',time.localtime(r.timestamp)),'host':r.host,'elapsed_ms':round(r.elapsed_ms,1),'state':r.state} for r in (list(self._diag.records) if self._diag else [])]},
+            notice=self.notice.active,
             ui={'visible':self.visible,'page':self.page,'revision':self.revision})
 
     def editable(self):
@@ -307,6 +333,17 @@ class Bridge:
                 if a.draining or a.queued_action or a.test_cancellations.has_pending(a.test_account()):
                     raise ValueError('请等待当前任务和测试订单核对完成后再安装。')
                 self.update.install(self.exit)
+        elif action in ('notice_dismiss', 'notice_snooze', 'notice_open', 'notice_update'):
+            nid = request.get('id') if isinstance(request.get('id'), str) else None
+            if action=='notice_dismiss':self.notice.dismiss(nid)
+            elif action=='notice_snooze':self.notice.snooze(nid)
+            elif action=='notice_open':
+                if self.offline:raise ValueError('隔离验收禁止打开浏览器')
+                self.notice.open_link(nid)
+            else:
+                if self.offline:raise ValueError('隔离验收禁止软件更新')
+                self.notice.snooze(nid)
+                self.update.check()
         elif action=='web_open':
             if self.offline:raise ValueError('隔离验收禁止打开浏览器')
             self.runtime.actions['web_open']()

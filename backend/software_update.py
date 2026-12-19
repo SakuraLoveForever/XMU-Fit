@@ -1,11 +1,13 @@
 """User-initiated GitHub Releases check and verified portable updates."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urlparse
 import zipfile
 import sys
 import threading
@@ -13,7 +15,11 @@ import webbrowser
 
 import requests
 
+from platform_support import data_root
+
 REPO = "SakuraLoveForever/XMU-Fit"
+NOTICE_URL = "https://sakuraloveforever.github.io/XMU-Fit/update-notice.json"
+NOTICE_HOSTS = ("github.com", "sakuraloveforever.github.io")
 PACKAGE = "macOS-arm64.dmg" if sys.platform == "darwin" else "Windows-x64.zip"
 
 
@@ -186,3 +192,145 @@ def unpack_windows(archive, version):
                                                      "runtime/desktop_bridge.py", "runtime/VERSION"))
             or (root / "runtime/VERSION").read_text(encoding="utf-8").strip() != version):
         raise ValueError("更新包不完整或版本不匹配。")
+
+
+def _safe_notice_url(raw):
+    if not isinstance(raw, str):
+        return ""
+    value = raw.strip()
+    if not value:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme != "https" or (parsed.hostname or "").lower() not in NOTICE_HOSTS:
+        return ""
+    return value
+
+
+class NoticeCenter:
+    """Fetches optional author-controlled update notices and standalone announcements."""
+
+    def __init__(self, version, state_path=None):
+        self.version = version or "0.0.0"
+        self.state_path = Path(state_path) if state_path else data_root() / "notice_state.json"
+        self._lock = threading.Lock()
+        self._checking = False
+        self._dismissed = self._load_dismissed()
+        self._snoozed = set()
+        self._notified = set()
+        self._current = None
+
+    def _load_dismissed(self):
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            items = data.get("dismissed", [])
+            return [x for x in items if isinstance(x, str) and x][-50:]
+        except (OSError, ValueError, TypeError, AttributeError):
+            return []
+
+    def _save_dismissed(self):
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            self.state_path.write_text(
+                json.dumps({"dismissed": self._dismissed[-50:]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    @staticmethod
+    def _parse(payload, current_version):
+        if not isinstance(payload, dict) or not payload.get("enabled"):
+            return None
+        notice_id = str(payload.get("id") or "").strip()
+        title = str(payload.get("title") or "").strip()
+        message = str(payload.get("message") or "").strip()
+        if not notice_id or not (title or message):
+            return None
+        raw_version = str(payload.get("version") or "").strip().removeprefix("v")
+        is_update = False
+        if raw_version:
+            try:
+                if version_tuple(raw_version) <= version_tuple(current_version):
+                    return None
+                is_update = True
+            except ValueError:
+                return None
+        if not title:
+            title = f"发现新版本 v{raw_version}" if is_update else "软件公告"
+        return {
+            "id": notice_id[:80],
+            "version": raw_version if is_update else "",
+            "is_update": is_update,
+            "title": title[:80],
+            "message": message[:600],
+            "url": _safe_notice_url(payload.get("url", "")),
+        }
+
+    def check(self, url=NOTICE_URL):
+        with self._lock:
+            if self._checking:
+                return
+            self._checking = True
+        threading.Thread(target=self._fetch, args=(url,), daemon=True).start()
+
+    def _fetch(self, url=NOTICE_URL):
+        headers = {"User-Agent": f"XMU-Fit/{self.version}", "Cache-Control": "no-cache"}
+        try:
+            response = requests.get(url, timeout=(4, 8), headers=headers)
+            response.raise_for_status()
+            parsed = self._parse(response.json(), self.version)
+            with self._lock:
+                if parsed and parsed["id"] not in self._dismissed and parsed["id"] not in self._snoozed:
+                    self._current = parsed
+                else:
+                    self._current = None
+        except (requests.RequestException, ValueError, TypeError, AttributeError):
+            pass
+        finally:
+            with self._lock:
+                self._checking = False
+
+    @property
+    def active(self):
+        with self._lock:
+            return dict(self._current) if self._current else None
+
+    def take_tray_alert(self):
+        with self._lock:
+            if not self._current:
+                return None
+            nid = self._current["id"]
+            if nid in self._notified:
+                return None
+            self._notified.add(nid)
+            return self._current["title"], self._current["message"] or self._current["title"]
+
+    def snooze(self, notice_id=None):
+        with self._lock:
+            if not self._current:
+                return
+            if notice_id and self._current["id"] != notice_id:
+                return
+            self._snoozed.add(self._current["id"])
+            self._current = None
+
+    def dismiss(self, notice_id=None):
+        with self._lock:
+            target = notice_id or (self._current["id"] if self._current else "")
+            if not target:
+                return
+            if target not in self._dismissed:
+                self._dismissed.append(target)
+                self._dismissed = self._dismissed[-50:]
+                self._save_dismissed()
+            if self._current and self._current["id"] == target:
+                self._current = None
+
+    def open_link(self, notice_id=None):
+        with self._lock:
+            current = dict(self._current) if self._current else None
+        if not current or (notice_id and current["id"] != notice_id):
+            raise ValueError("当前公告已失效。")
+        url = _safe_notice_url(current.get("url", ""))
+        if not url or not webbrowser.open(url):
+            raise ValueError("无法打开公告链接。")

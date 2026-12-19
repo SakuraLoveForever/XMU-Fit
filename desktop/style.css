@@ -1274,6 +1274,64 @@ main.locked-main {
   letter-spacing: 0.4px;
 }
 
+.cmd-overlay.notice-overlay {
+  align-items: center;
+  padding: 24px 16px;
+  z-index: 85;
+}
+.notice-box {
+  width: min(440px, 100%);
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.notice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.notice-head button {
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.notice-badge {
+  font: 600 10.5px/1 Consolas, monospace;
+  letter-spacing: 0.4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--lavender);
+  background: rgba(139, 92, 246, 0.22);
+  border: 1px solid rgba(184, 158, 255, 0.35);
+}
+.notice-badge.is-update {
+  color: var(--open);
+  background: rgba(93, 242, 184, 0.14);
+  border-color: rgba(93, 242, 184, 0.36);
+}
+.notice-box h3 {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.notice-msg {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* Global Ctrl+K Command Lens */
 .cmd-overlay {
   position: fixed;
