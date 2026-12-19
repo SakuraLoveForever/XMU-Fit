@@ -75,6 +75,26 @@ class HttpTimingTests(unittest.TestCase):
             self.client.post('read')
         self.client.session.post.assert_called_once()
 
+    def test_server_date_header_updates_clock_offset_safely(self):
+        server_dt = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=3)
+        response = self.response(200, {'Date': format_datetime(server_dt)})
+        self.client.session.get = Mock(return_value=response)
+        with patch('xdty_booking.api.client.time.perf_counter', side_effect=[10.0, 10.1]), \
+                patch('xdty_booking.api.client.time.time', side_effect=[server_dt.timestamp() - 3.05, server_dt.timestamp() - 2.95]):
+            self.client.get('read')
+        self.assertIsNotNone(self.client.server_offset_seconds)
+        self.assertAlmostEqual(self.client.server_offset_seconds, 3.0, delta=0.1)
+        # Slow response (> 2s) must not overwrite an existing offset.
+        self.client.session.get = Mock(return_value=self.response(200, {'Date': format_datetime(server_dt + timedelta(seconds=20))}))
+        with patch('xdty_booking.api.client.time.perf_counter', side_effect=[20.0, 22.5]):
+            self.client.get('read')
+        self.assertAlmostEqual(self.client.server_offset_seconds, 3.0, delta=0.1)
+        # Extreme outlier (> 300s) is ignored.
+        self.client.session.get = Mock(return_value=self.response(200, {'Date': format_datetime(server_dt + timedelta(seconds=600))}))
+        with patch('xdty_booking.api.client.time.perf_counter', side_effect=[30.0, 30.05]):
+            self.client.get('read')
+        self.assertAlmostEqual(self.client.server_offset_seconds, 3.0, delta=0.1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -53,6 +53,26 @@ class ApiClient:
         self.session.cookies.set("Path", "/")
         self.session.cookies.set("login_type", "4")
         self.session.cookies.set("COOKIE_IS_APP_UI", "0")
+        self.server_offset_seconds: Optional[float] = None
+
+    def server_now(self) -> float:
+        return time.time() + (self.server_offset_seconds or 0.0)
+
+    def _update_server_offset(self, response, send_wall, recv_wall, elapsed_ms):
+        if elapsed_ms >= 2000:
+            return
+        raw = response.headers.get("Date")
+        if not isinstance(raw, str) or not raw.strip():
+            return
+        try:
+            when = parsedate_to_datetime(raw.strip())
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            offset = when.timestamp() - (send_wall + recv_wall) / 2.0
+            if abs(offset) <= 300:
+                self.server_offset_seconds = offset
+        except (TypeError, ValueError, OverflowError):
+            return
 
     def set_session_token(self, phpsessid: str):
         """更新 PHPSESSID，保留服务端已设置的同值 Cookie 及其作用域。"""
@@ -69,27 +89,30 @@ class ApiClient:
         if server_cookie is None and phpsessid:
             jar.set("PHPSESSID", phpsessid)
 
-    def post(self, path: str, data: Optional[Dict[str, Any]] = None, referer: Optional[str] = None) -> requests.Response:
+    def post(self, path: str, data: Optional[Dict[str, Any]] = None, referer: Optional[str] = None, timeout=10) -> requests.Response:
         url = f"{self.base_url}/{path.lstrip('/')}"
         headers = {}
         if referer:
             headers["referer"] = referer
-        return self._request("POST", path, url, data=data, headers=headers)
+        return self._request("POST", path, url, data=data, headers=headers, timeout=timeout)
 
-    def get(self, path: str, params: Optional[Dict[str, Any]] = None, referer: Optional[str] = None) -> requests.Response:
+    def get(self, path: str, params: Optional[Dict[str, Any]] = None, referer: Optional[str] = None, timeout=10) -> requests.Response:
         url = f"{self.base_url}/{path.lstrip('/')}"
         headers = {}
         if referer:
             headers["referer"] = referer
-        return self._request("GET", path, url, params=params, headers=headers)
+        return self._request("GET", path, url, params=params, headers=headers, timeout=timeout)
 
-    def _request(self, method, path, url, **kwargs):
+    def _request(self, method, path, url, timeout=10, **kwargs):
         started = time.perf_counter()
+        send_wall = time.time()
         route = path.split("?", 1)[0]
         try:
             call = self.session.post if method == "POST" else self.session.get
-            response = call(url, timeout=10, **kwargs)
+            response = call(url, timeout=timeout, **kwargs)
+            recv_wall = time.time()
             elapsed_ms = (time.perf_counter()-started)*1000
+            self._update_server_offset(response, send_wall, recv_wall, elapsed_ms)
             # requests measures elapsed until headers arrive. Include redirect
             # hops so the remainder is not incorrectly attributed to the body.
             try:

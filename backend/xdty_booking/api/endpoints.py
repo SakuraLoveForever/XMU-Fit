@@ -199,6 +199,11 @@ class XdtyApi:
         resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id})
         return resp.json()
 
+    def warm_context(self, stadium_id: int) -> None:
+        """Pre-cache UID and stadium session context while warming TLS keep-alive."""
+        self.get_uid()
+        self.get_stadium_details(stadium_id)
+
     def get_intervals(self, venue_id: int, stadium_id: int, category_id: int = 8, user_range: str = "[67]") -> IntervalResponse:
         """查询场馆各日期和时段空余场次与 interval_id"""
         resp = self.client.post(
@@ -208,7 +213,8 @@ class XdtyApi:
                 "stadium_id": stadium_id,
                 "user_range": user_range,
                 "category_id": category_id
-            }
+            },
+            timeout=(3, 5),
         )
         res_json = resp.json()
         # 若服务端 Session 尚未初始化该场馆上下文导致“参数错误”，自动补调 getStadiumDetails 激活上下文并重试
@@ -226,7 +232,8 @@ class XdtyApi:
                         "stadium_id": stadium_id,
                         "user_range": actual_user_range,
                         "category_id": category_id
-                    }
+                    },
+                    timeout=(3, 5),
                 )
                 return IntervalResponse.from_dict(retry_resp.json())
             except Exception as e:
@@ -275,7 +282,7 @@ class XdtyApi:
             "t": t,
             "sign": sign
         }
-        resp = self.client.get("public/index.php/index/index/captcha", params=params)
+        resp = self.client.get("public/index.php/index/index/captcha", params=params, timeout=(3, 5))
 
         content_type = resp.headers.get("content-type", "")
         if "application/json" in content_type or resp.content.startswith(b"{"):

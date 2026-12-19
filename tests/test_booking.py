@@ -272,6 +272,34 @@ class BookingTests(unittest.TestCase):
             with self.assertRaises(SafeError):
                 notify(HOOK, "secret", self.slot)
 
+    def test_fast_path_skips_redundant_get_interval_and_uses_short_retry(self):
+        solver = Mock()
+        solver.solve.side_effect = ["?", "xyzt"]
+        event = Mock()
+        event.is_set.return_value = False
+        event.wait.return_value = False
+        self.b.api.get_intervals.reset_mock()
+        with self.b.fast_path():
+            self.b.auto_book(self.slot, solver, event)
+        self.b.api.get_intervals.assert_not_called()
+        event.wait.assert_called_once_with(0.12)
+        self.assertEqual(self.b.api.add_order.call_count, 1)
+        self.assertTrue(self.slot._confirmed)
+
+    def test_fast_path_still_blocks_paid_or_full_slot_locally(self):
+        with self.b.fast_path():
+            with self.assertRaises(RetryLater):
+                self.b.prepare(replace(self.slot, remaining=0))
+            with self.assertRaises(SafeError):
+                self.b.prepare(replace(self.slot, price=5))
+        self.b.api.choose_verify.assert_not_called()
+        self.b.api.add_order.assert_not_called()
+
+    def test_warm_hot_path_swallows_nonfatal_error(self):
+        self.b.api.warm_context.side_effect = RuntimeError("transient")
+        self.b.warm_hot_path()
+        self.b.api.warm_context.assert_called_once_with(self.b.STADIUM)
+
 
 if __name__ == "__main__":
     unittest.main()

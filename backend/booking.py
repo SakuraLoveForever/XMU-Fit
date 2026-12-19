@@ -112,6 +112,7 @@ class Booking:
         self.multi = bool(multi)
         self.court = dict(DEFAULT_COURT)
         self._lock = threading.RLock()
+        self._tls = threading.local()
         self._prepared = None
         self._prepared_at = 0
         self._court_rotation = {}
@@ -245,6 +246,35 @@ class Booking:
             raise RetryLater("场次查询网络异常") from None
         finally:
             self._observe(event_id=uuid.uuid4().hex,kind='query',elapsed_ms=(time.perf_counter()-started)*1000,captcha_ok=None)
+
+    @contextmanager
+    def fast_path(self):
+        """Skip redundant getInterval re-queries inside automated poll-to-submit flow."""
+        previous = getattr(self._tls, "recheck", True)
+        self._tls.recheck = False
+        try:
+            yield
+        finally:
+            self._tls.recheck = previous
+
+    def warm_hot_path(self):
+        """Pre-warm UID, stadium session context, and TLS keep-alive before drop time."""
+        try:
+            self.api.warm_context(self.STADIUM)
+        except Exception:
+            logger.debug("开抢前会话预热跳过（非致命）", exc_info=True)
+
+    def _validate_local_slot(self, slot):
+        any_court = badminton_mode(self.court) == "time"
+        area_ids = {str(value) for value in json.loads(self.court["user_range"])} if any_court else {self.court["area_id"]}
+        if slot.stadium_id and ((slot.stadium_id, slot.venue_id, slot.category_id) != (
+                self.court["stadium_id"], self.court["venue_id"], self.court["category_id"]) or str(slot.column_id) not in area_ids):
+            raise SafeError("场馆已切换，请重新选择")
+        if slot.remaining <= 0:
+            raise RetryLater("目标场次已变化、锁定或满员")
+        if not math.isfinite(slot.price) or slot.price != 0:
+            raise SafeError("目标场次需要付费，请在官方小程序中处理")
+        return slot
 
     def _fresh(self, slot):
         any_court = badminton_mode(self.court) == "time"
@@ -415,12 +445,13 @@ class Booking:
             if oid:
                 db.execute("UPDATE order_meta SET order_id=? WHERE account=? AND day=?", (str(oid),self.account,slot.date))
 
-    def prepare(self, slot):
+    def prepare(self, slot, *, recheck=None):
+        do_recheck = getattr(self._tls, "recheck", True) if recheck is None else recheck
         with self._lock:
             self._prepared = None
             try:
                 self._check_day(slot)
-                fresh = self._fresh(slot)
+                fresh = self._fresh(slot) if do_recheck else self._validate_local_slot(slot)
                 selected = [{"date": fresh.date, "week": fresh.week, "week_msg": fresh.week_name,
                              "area_name": fresh.area_name, "interval_time": fresh.time,
                              "interval_id": fresh.interval_id, "area_id": fresh.column_id, "price": "0"}]
@@ -445,7 +476,8 @@ class Booking:
             except Exception:
                 raise RetryLater("预约预校验或验证码请求网络异常") from None
 
-    def submit(self, slot, code, cancel_event=None, submit_gate=None):
+    def submit(self, slot, code, cancel_event=None, submit_gate=None, *, recheck=None):
+        do_recheck = getattr(self._tls, "recheck", True) if recheck is None else recheck
         with self._lock:
             if self._prepared != slot.key or time.monotonic() - self._prepared_at > 120:
                 raise SafeError("请重新获取该场次验证码")
@@ -453,7 +485,7 @@ class Booking:
                 raise SafeError("请输入四位验证码")
             try:
                 self._check_day(slot)
-                fresh = self._fresh(slot)
+                fresh = self._fresh(slot) if do_recheck else self._validate_local_slot(slot)
                 self._cancelled(cancel_event)
                 with self._db() as db:
                     attempt_id = uuid.uuid4().hex
@@ -894,29 +926,30 @@ class Booking:
         if event is not None and event.is_set():
             raise Cancelled("已停止自动预约")
 
-    def auto_book(self, slot, solver, cancel_event=None, submit_gate=None):
+    def auto_book(self, slot, solver, cancel_event=None, submit_gate=None, *, recheck=None, retry_wait=0.12):
         """每轮最多三个全新验证码，未知下单结果永远不重试。"""
         for attempt in range(3):
             logger.info("自动验证码处理 attempt=%s", attempt+1)
             self._cancelled(cancel_event)
-            image = self.prepare(slot)
+            image = self.prepare(slot, recheck=recheck)
             self._cancelled(cancel_event)
             try:
                 code = solver.solve(image)
                 if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]{4}", code):
                     raise CaptchaError("验证码未识别出四位有效字符")
                 self._cancelled(cancel_event)
-                self.submit(slot, code, cancel_event=cancel_event, submit_gate=submit_gate)
+                self.submit(slot, code, cancel_event=cancel_event, submit_gate=submit_gate, recheck=recheck)
                 return
             except CaptchaError:
                 logger.warning("验证码识别或校验未成功 attempt=%s", attempt+1)
                 if attempt == 2:
                     raise CaptchaError("本轮验证码三次未成功") from None
-                if cancel_event is not None:
-                    if cancel_event.wait(1):
-                        self._cancelled(cancel_event)
-                else:
-                    time.sleep(1)
+                if retry_wait > 0:
+                    if cancel_event is not None:
+                        if cancel_event.wait(retry_wait):
+                            self._cancelled(cancel_event)
+                    else:
+                        time.sleep(retry_wait)
 
 
 def validate_hook(url):

@@ -1,9 +1,10 @@
 """One serial booking attempt. Scheduling and persistence belong to QueueEngine."""
+from contextlib import nullcontext
 from copy import copy, deepcopy
 from datetime import datetime
 from threading import Event
 
-from booking import Cancelled, RetryLater, SafeError, badminton_mode
+from booking import Booking, Cancelled, RetryLater, SafeError, badminton_mode
 from diagnostics import logger
 from policies import BEIJING, SubmissionGuard, now
 
@@ -67,6 +68,8 @@ class QueueRunner:
             if not skip_validate:
                 app.features.validate_client(client, progress=check, target_days=(day,))
                 validated = True
+            if type(client) is Booking:
+                client.warm_hot_path()
             check()
             legacy = client.day_state(day)
             sport = client.sport_locks(day)
@@ -94,7 +97,8 @@ class QueueRunner:
                 test_token = app.test_cancellations.prepare(client, slot, test_minutes, cancel_event=guard)
                 check()
             try:
-                client.auto_book(slot, solver, guard, submit_gate=allowed)
+                with (client.fast_path() if type(client) is Booking else nullcontext()):
+                    client.auto_book(slot, solver, guard, submit_gate=allowed)
             except Exception as error:
                 # A pending journal entry outranks even a cancellation or timeout.
                 try:

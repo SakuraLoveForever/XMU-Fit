@@ -1,6 +1,7 @@
 """厦大翔安健身房桌面控制台。所有预约操作由 booking 的 HTTP 接口完成。"""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from datetime import date as calendar_date, timedelta
 import queue
@@ -917,6 +918,7 @@ class App(tk.Tk):
                 client.observer=self.features.observer_for(client)
                 if not reuse_plan_preflight:
                     self.features.validate_client(client, progress=progress)
+                client.warm_hot_path()
             if cancelled.is_set():
                 raise Cancelled("已停止启动检查")
             if self.solver is None and self._model_cache is None:
@@ -935,10 +937,17 @@ class App(tk.Tk):
         self._begin_monitor_check = begin_check
         begin_check()
 
+    def _booking_clock(self):
+        moment = self.features.current_time()
+        offset = getattr(getattr(self.client, "client", None), "server_offset_seconds", None)
+        if isinstance(offset, (int, float)):
+            return moment + timedelta(seconds=offset)
+        return moment
+
     def monitor_wait_seconds(self, moment=None):
         if self.task_mode == "scheduled":
             return 0
-        return monitor_wait_seconds(self.monitor_start_var.get(), moment or self.features.current_time())
+        return monitor_wait_seconds(self.monitor_start_var.get(), moment or self._booking_clock())
 
     def wait_for_monitor_start(self, callback, preparing=False):
         seconds = self.monitor_wait_seconds()
@@ -1272,7 +1281,7 @@ class App(tk.Tk):
         from policies import SubmissionGuard
         cancel = SubmissionGuard(self.cancel_event, slot, self.features.stopped, self.features.policy, day_versions=self.features.day_versions) if type(self.client) is Booking else self.cancel_event
         if type(self.client) is Booking and self.task_mode != "scheduled":
-            cancel = MonitorStartGuard(cancel, self.monitor_start_var.get(), self.features.current_time)
+            cancel = MonitorStartGuard(cancel, self.monitor_start_var.get(), self._booking_clock)
 
         def done(_result, error):
             if self._submission_token is not token:return
@@ -1351,7 +1360,8 @@ class App(tk.Tk):
             if test_minutes is not None and type(booking_client) is Booking:
                 test_token=self.test_cancellations.prepare(booking_client, slot, test_minutes, cancel_event=cancel)
                 self._cancelled_test_submission(cancel)
-            return booking_client.auto_book(slot, self.solver, cancel)
+            with (booking_client.fast_path() if type(booking_client) is Booking else nullcontext()):
+                return booking_client.auto_book(slot, self.solver, cancel)
         accepted=self.work(perform, done)
         if not accepted and self._submission_token is token:
             self._submission_token=None
