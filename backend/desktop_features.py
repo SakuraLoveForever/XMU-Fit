@@ -253,10 +253,21 @@ class DesktopFeatures:
         try:
             if hasattr(self.app, 'test_cancellations'):
                 self.app.test_cancellations.restore_order_links(client)
-            if target_days is None and getattr(self.app, 'monitoring', False) and getattr(self.app, 'target_dates', None):
-                target_days = tuple(self.app.target_dates)
-            reconciliation=(client.reconcile_monitor(progress, target_days=target_days)
-                            if target_days is not None else client.reconcile_monitor(progress))
+            if target_days is None and getattr(self.app, 'monitoring', False):
+                active_days = getattr(self.app, '_active_target_days', None)
+                if active_days is not None:
+                    target_days = tuple(active_days)
+                elif getattr(self.app, 'target_dates', None):
+                    target_days = tuple(self.app.target_dates)
+            recent_limit = getattr(self.app, 'recent_order_limit', 5)
+            if type(recent_limit) is not int or recent_limit < 1:
+                recent_limit = None
+            reconciliation = client.reconcile_monitor(
+                progress,
+                target_days=target_days,
+                scope_current_sport=True,
+                recent_order_limit=recent_limit,
+            )
             if not reconciliation.snapshot.complete:
                 from booking import RetryLater
                 raise RetryLater("官方记录分页不完整，等待核对后继续")
@@ -729,6 +740,8 @@ class DesktopFeatures:
                     app.last_validation_clock=(time.time(),time.monotonic())
                     app.account.configure(text="登录有效 · 最近验证 "+now().strftime("%H:%M:%S"))
             client=app.client
+            if hasattr(app, '_refresh_active_target_days'):
+                app._refresh_active_target_days()
             progress=app.monitor_progress(generation,client,app.cancel_event)
             app.work(lambda:self.validate_client(client,progress=progress),validated)
         if self.plan.enabled and not app.monitoring and not app.busy and not app.submitting and app.client:

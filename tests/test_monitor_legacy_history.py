@@ -96,6 +96,43 @@ class LegacyHistoryTests(unittest.TestCase):
         self.assertEqual(self.booking.api.order_details.call_count, 44)
         self.assertEqual(result.unlocked, ('2026-12-18',))
 
+    def test_scope_current_sport_and_targeted_unlock_skip_unrelated_history(self):
+        with self.booking._db() as db:
+            # Cancelled tennis lock on 2026-12-18 (stadium=14, venue=12, category=9).
+            db.execute('INSERT OR REPLACE INTO sport_venues VALUES (?,?,?)', ('14', '12', '9'))
+            db.execute('INSERT INTO order_slots VALUES (?,?,?,?,?,?,?,?)',
+                       (self.booking.account, '2026-12-18', '14', '12',
+                        '15:00-16:00', '35', 'success', 'legacy'))
+        # Current booking court is gym (16/14, category=8): same-day cancelled tennis lock must NOT expand history.
+        self.install_api()
+        result = self.booking.reconcile_monitor(target_days=('2026-12-18',), scope_current_sport=True, recent_order_limit=5)
+        self.assertTrue(result.snapshot.history_omitted)
+        self.booking.api.order_details.assert_called_once_with('current', '')
+        self.assertEqual(result.unlocked, ())
+
+        # Now add a cancelled gym lock on 2026-12-18 and run targeted unlock with recent_order_limit=5.
+        with self.booking._db() as db:
+            db.execute('INSERT INTO order_slots VALUES (?,?,?,?,?,?,?,?)',
+                       (self.booking.account, '2026-12-18', '16', '14',
+                        '19:30-21:00', '67', 'success', 'legacy'))
+        self.install_api()
+        result = self.booking.reconcile_monitor(target_days=('2026-12-18',), scope_current_sport=True, recent_order_limit=5)
+        self.assertFalse(result.snapshot.history_omitted)
+        # Only active ('current') + target cancelled ('legacy') = 2 calls instead of 44!
+        self.assertEqual(self.booking.api.order_details.call_count, 2)
+        self.assertEqual(result.unlocked, ('2026-12-18',))
+
+        # A recent 未核销 conflict still blocks targeted unlock safely.
+        with self.booking._db() as db:
+            db.execute('INSERT INTO order_slots VALUES (?,?,?,?,?,?,?,?)',
+                       (self.booking.account, '2026-12-18', '16', '14',
+                        '19:30-21:00', '67', 'success', 'legacy'))
+        conflict_rows = [raw('legacy', 3), raw('noshow', 4, audit_status_text='未核销')] + [raw(str(i), 2) for i in range(42)]
+        self.booking.api = api_for([conflict_rows, []])
+        result = self.booking.reconcile_monitor(target_days=('2026-12-18',), scope_current_sport=True, recent_order_limit=5)
+        self.assertEqual(self.booking.api.order_details.call_count, 2)
+        self.assertEqual(result.unlocked, ())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -142,6 +142,28 @@ class DesktopFlowTests(unittest.TestCase):
         self.assertEqual(client.day_state(target.date),"success")
         client.auto_book.assert_not_called()
 
+    def test_validate_client_skips_zero_slot_days_in_two_day_mode(self):
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        from test_gui import gui
+        client = gui.Booking('fixture', 'fixture', state_path=Path(self.task_temp.name) / 'zero-day.sqlite3', multi=True)
+        client.reconcile_monitor = Mock(return_value=Mock(snapshot=Mock(complete=True)))
+        self.app.client = client
+        self.app.monitoring = True
+        self.app.target_dates = ['2026-12-20', '2026-12-19']
+        self.app.features.shared_times.set(False)
+        self.app.features.day_times = {
+            '2026-12-19': {'times': [], 'priority': 'latest'},
+            '2026-12-20': {'times': ['19:00-20:00'], 'priority': 'latest'},
+        }
+        self.app._refresh_active_target_days()
+        with patch('identity.IdentityManager.validate', return_value=Mock(state='valid')):
+            self.app.features.validate_client(client)
+        kwargs = client.reconcile_monitor.call_args.kwargs
+        self.assertEqual(kwargs['target_days'], ('2026-12-20',))
+        self.assertTrue(kwargs['scope_current_sport'])
+        self.assertEqual(kwargs['recent_order_limit'], self.app.recent_order_limit)
+
     def test_plan_rest_and_empty_times_skip_without_stopping_tick(self):
         from unittest.mock import patch
         import scheduling

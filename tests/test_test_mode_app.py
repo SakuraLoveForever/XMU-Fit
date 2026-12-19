@@ -183,5 +183,16 @@ class TestModeAppTests(unittest.TestCase):
         self.assertIn('本地防重待核对',a.status.get())
         self.assertNotIn('credentials',a.status.get())
 
+    def test_stop_and_refresh_clear_stale_slot_lock_after_test_release_while_monitoring(self):
+        a=self.app
+        a.client=Booking('synthetic','isolated',state_path=Path(self.task_temp.name)/'released.db',multi=True)
+        a.monitoring=True
+        a.slot_locks={'2026-12-20':{'19:00-20:00':'success'}}
+        a.stop(manual=True)
+        self.assertEqual(a.slot_locks, {})
+        a.slot_locks={'2026-12-20':{'19:00-20:00':'success'}}
+        a.refreshed([fixture.slot(date='2026-12-20',time='19:00-20:00',remaining=1)], None)
+        self.assertEqual(a.slot_locks, {})
+
 if __name__ == '__main__':
     unittest.main()

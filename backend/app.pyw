@@ -673,8 +673,16 @@ class App(tk.Tk):
         self.date_box.configure(values=dates)
         if self.date.get() not in dates:
             self.date.set(dates[0] if dates else "")
+        if type(self.client) is Booking and not self.monitoring:
+            self._sync_slot_locks(dates)
         self.render()
         self.status.set("场次已更新" if slots else "接口未返回可展示场次")
+
+    def _sync_slot_locks(self, dates=None):
+        if type(self.client) is not Booking:
+            return
+        days = set(dates or ()) | {s.date for s in self.slots} | set(self.slot_locks)
+        self.slot_locks = {day: locks for day in days if (locks := self.client.locked_times(day))}
 
     def render(self):
         for widget in self.slot_frame.winfo_children():
@@ -868,6 +876,7 @@ class App(tk.Tk):
         self._tried_slots = set()
         self.features.stopped.clear()
         if self.features.tomorrow_first.get():self.target_dates.reverse()
+        self._refresh_active_target_days()
         self.run_error = ""
         self.attempted_dates = set()
         self._round_outcomes = {}
@@ -965,6 +974,7 @@ class App(tk.Tk):
         self.initializing = False
         self.monitoring = False
         self.generation += 1
+        self._sync_slot_locks()
         if hasattr(self,"features") and manual:
             self.features.paused_run=None
             if was_monitoring:self.features.event("task_stopped","任务手动停止")
@@ -996,6 +1006,15 @@ class App(tk.Tk):
             if self.timer:self.after_cancel(self.timer)
             self.timer = self.after(delay * 1000, self.poll)
 
+    def _refresh_active_target_days(self):
+        """Snapshot non-empty, active target dates on the Tk thread for worker validation."""
+        any_time = self.badminton_mode() == "court"
+        self._active_target_days = tuple(
+            day for day in self.target_dates
+            if day not in self.completed_dates and day not in self.features.stopped
+            and (any_time or bool(self.task_times(day)))
+        )
+
     def poll(self):
         self.timer=None
         if self.monitoring and self._test_processing:
@@ -1004,6 +1023,7 @@ class App(tk.Tk):
         if not self.monitoring:
             return
         self.features.roll_dates()
+        self._refresh_active_target_days()
         if self.run_deadline and self.features.current_time() > self.run_deadline:
             self.features.event("missed_plan","计划允许的等待窗口已结束")
             self.stop(manual=False); self.status.set("计划允许的等待窗口已结束")

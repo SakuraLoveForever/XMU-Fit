@@ -594,7 +594,7 @@ class Booking:
             logger.info('测试订单防重已清理 date=%s time=%s',entry['date'],entry['time'])
             return True
 
-    def reconcile_monitor(self, progress=None, target_days=None):
+    def reconcile_monitor(self, progress=None, target_days=None, *, scope_current_sport=False, recent_order_limit=None):
         """Check all pages, expanding history only for locks relevant to target_days."""
         from orders import fetch_orders
         days = None if target_days is None else tuple(sorted({str(day) for day in target_days if day}))
@@ -622,14 +622,27 @@ class Booking:
                         "WHERE o.account=? AND m.order_id<>''" + legacy_day + legacy_filter,
                         (self.account, *day_params))}
                     if self.multi:
-                        locked_ids.update(row[0] for row in db.execute(
-                            "SELECT order_id FROM order_slots WHERE account=? AND order_id<>''" + day_clause,
-                            (self.account, *day_params)))
+                        if scope_current_sport:
+                            slot_day = day_clause.replace(" day ", " s.day ") if day_clause else ""
+                            locked_ids.update(row[0] for row in db.execute(
+                                "SELECT s.order_id FROM order_slots s "
+                                "LEFT JOIN sport_venues v ON v.stadium=s.stadium AND v.venue=s.venue "
+                                "LEFT JOIN sport_orders o ON o.account=s.account AND o.order_id=s.order_id "
+                                "WHERE s.account=? AND s.order_id<>''" + slot_day +
+                                " AND ((s.stadium=? AND s.venue=?) OR COALESCE(o.category,v.category)=?)",
+                                (self.account, *day_params, str(self.STADIUM), str(self.VENUE), self.court["category_id"])))
+                        else:
+                            locked_ids.update(row[0] for row in db.execute(
+                                "SELECT order_id FROM order_slots WHERE account=? AND order_id<>''" + day_clause,
+                                (self.account, *day_params)))
                         self._unattributed_schema(db)
                         locked_ids.update(row[0] for row in db.execute(
                             "SELECT order_id FROM order_unattributed WHERE account=? AND order_id<>''" + day_clause,
                             (self.account, *day_params)))
-            snapshot = fetch_orders(self.api, monitor_ids=locked_ids, progress=progress)
+            fetch_kwargs = dict(monitor_ids=locked_ids, progress=progress)
+            if recent_order_limit is not None:
+                fetch_kwargs.update(recent_order_limit=recent_order_limit, target_days=days)
+            snapshot = fetch_orders(self.api, **fetch_kwargs)
             if progress:
                 progress("正在核对本地预约记录…")
             if not snapshot.complete:
