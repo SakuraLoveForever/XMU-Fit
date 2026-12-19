@@ -18,13 +18,15 @@
 
 <br /><br />
 
+[![在线交互体验](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%BA%A4%E4%BA%92%E4%BD%93%E9%AA%8C-%E5%85%8D%E8%B4%A6%E5%8F%B7_Live_Demo-10B981?style=for-the-badge&logo=sparkles&logoColor=white)](https://sakuraloveforever.github.io/XMU-Fit/)
+&nbsp;
 [![下载 Windows 版](https://img.shields.io/badge/%E7%AB%8B%E5%8D%B3%E4%B8%8B%E8%BD%BD-Windows_x64-6C4EF2?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
 &nbsp;
 [![查看全部发行版](https://img.shields.io/badge/%E5%85%A8%E9%83%A8%E7%89%88%E6%9C%AC-Releases_%26_SHA256-1E1B3A?style=for-the-badge&logo=github&logoColor=D6C8FF)](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest)
 
 <br />
 
-[核心特性](#核心特性) · [快速开始](#快速开始) · [界面一览](#界面一览) · [系统架构](#系统架构) · [本地开发](#本地开发) · [加入交流群](#社区与反馈) · [English](#quick-start-en)
+[在线体验](https://sakuraloveforever.github.io/XMU-Fit/) · [核心特性](#核心特性) · [快速开始](#快速开始) · [界面一览](#界面一览) · [系统架构](#系统架构) · [本地开发](#本地开发) · [加入交流群](#社区与反馈) · [English](#quick-start-en)
 
 </div>
 
@@ -93,6 +95,9 @@
 
 ## 界面一览
 
+> [!TIP]
+> **不想先下载安装？** 直接打开 **[✨ XMU Fit 在线交互体验（免账号 / 浏览器直达）](https://sakuraloveforever.github.io/XMU-Fit/)**，内置完整 React 19 真实界面与离线模拟引擎，可自由体验双日拖拽连选、模拟秒约、多任务队列、3D 全息通票、余量热力图与 `Ctrl+K` 指令面板（全程零登录、零网络请求）。
+
 <div align="center">
 
 [![双日预约大厅](docs/images/home.png)](docs/images/home.png)
@@ -100,29 +105,37 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="docs/images/sports.png"><img src="docs/images/sports.png" alt="场馆与模板管理" /></a><br />
+      <a href="docs/images/sports.png"><img src="docs/images/sports.png" alt="场馆目录与常用模板" /></a><br />
       <sub><strong>场馆目录与常用模板</strong></sub>
     </td>
     <td align="center" width="50%">
-      <a href="docs/images/plan.png"><img src="docs/images/plan.png" alt="周计划与例外日期" /></a><br />
-      <sub><strong>周预约计划与特殊日期</strong></sub>
+      <a href="docs/images/queue.png"><img src="docs/images/queue.png" alt="光纤多任务预约队列" /></a><br />
+      <sub><strong>光纤多任务队列（每日滚动预约次日 + 备用兜底）</strong></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="docs/images/strategy.png"><img src="docs/images/strategy.png" alt="预约策略与时段排序" /></a><br />
-      <sub><strong>时段优先级与抢场策略</strong></sub>
+      <a href="docs/images/plan.png"><img src="docs/images/plan.png" alt="周计划与例外日期" /></a><br />
+      <sub><strong>周预约计划与未来七天时间轴</strong></sub>
     </td>
     <td align="center" width="50%">
+      <a href="docs/images/strategy.png"><img src="docs/images/strategy.png" alt="预约策略与时段排序" /></a><br />
+      <sub><strong>时段优先级与预约测试模式</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <a href="docs/images/stats.png"><img src="docs/images/stats.png" alt="余量统计与热力图" /></a><br />
-      <sub><strong>历史统计与余量热力图</strong></sub>
+      <sub><strong>历史成功率与空位分布热力图</strong></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/orders.png"><img src="docs/images/orders.png" alt="我的预约与官方核对" /></a><br />
+      <sub><strong>3D 全息预约通票与一键取消</strong></sub>
     </td>
   </tr>
 </table>
 
-[![我的预约与官方核对](docs/images/orders.png)](docs/images/orders.png)
-
-<sub>示例数据来自离线隔离环境，点击任意截图可放大查看原图。</sub>
+<sub>以上均为最新版本实机渲染截图（离线模拟数据），点击任意图片可放大查看高清原图。</sub>
 
 </div>
 

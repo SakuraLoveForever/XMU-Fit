@@ -47,9 +47,15 @@ const nav = [
   ["logs", "运行日志", Terminal],
   ["settings", "系统设置", Settings2],
 ];
-const browserMode = import.meta.env.MODE === "browser";
+const demoMode = import.meta.env.MODE === "demo";
+const browserMode = import.meta.env.MODE === "browser" || demoMode;
+const captureMode = demoMode && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("capture") === "1";
 async function call(action, extra = {}) {
   const payload = { ...extra, action };
+  if (demoMode) {
+    const { demoCall } = await import("./demoMock");
+    return demoCall(action, extra);
+  }
   if (!browserMode) return invoke("request", { payload });
   const response = await fetch("/api/request", {
     method: "POST",
@@ -910,6 +916,15 @@ function App() {
           <strong>XMU FIT</strong>
           <span className="brand-sep" aria-hidden="true">/</span>
           <h1>{nav.find((n) => n[0] === page)[1]}</h1>
+          {demoMode && !captureMode && (
+            <button
+              className="title-test-pill"
+              title="无账号离线交互体验 · 点击演示展开动效"
+              onClick={() => window.__prepareUnfold?.("tray")}
+            >
+              DEMO · 免账号体验
+            </button>
+          )}
           {(s.test_mode || s.test_pending > 0 || s.test_processing || s.test_status) && (
             <button
               className="title-test-pill test-mode-notice"
@@ -975,7 +990,7 @@ function App() {
             <i className={"acc-dot" + (s.has_session ? " on" : "")} aria-hidden="true" />
             <span>{s.account}</span>
           </button>
-          {!browserMode && (
+          {(!browserMode || captureMode) && (
             <div className="win-controls" aria-label="窗口控制">
               <button aria-label="最小化" title="最小化" onClick={() => call("win_minimize").catch(() => {})}><Minus size={13} /></button>
               <button aria-label="最大化" title="最大化" onClick={() => call("win_maximize").catch(() => {})}><WinMax size={11} /></button>
