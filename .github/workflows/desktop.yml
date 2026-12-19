@@ -2,8 +2,14 @@ name: Desktop checks
 on:
   push:
     branches: [main, 'codex/macos-*']
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
   workflow_dispatch:
     inputs:
       include_macos:

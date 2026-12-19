@@ -1,10 +1,12 @@
 """Actual worker/query dispatch races with synthetic Booking exits."""
+from datetime import datetime, timedelta
 from pathlib import Path
 import threading
 import time
 import unittest
 from unittest.mock import Mock,patch
 import test_gui as fixtures
+from policies import BEIJING
 
 
 class StopDayRaceTests(unittest.TestCase):
@@ -12,7 +14,8 @@ class StopDayRaceTests(unittest.TestCase):
         fixtures.WindowTests.setUp(self)
         self.client=fixtures.gui.Booking('fixture','fixture',state_path=Path(self.task_temp.name)/'orders.db')
         self.app.client=self.client;self.app.monitoring=True
-        self.days=['2026-12-18','2026-12-19']
+        today=datetime.now(BEIJING).date()
+        self.days=[(today+timedelta(days=offset)).isoformat() for offset in (1,2)]
         self.app.target_dates=self.days;self.app.target_date=self.days[0]
         self.app.slots=[fixtures.slot(date=day) for day in self.days]
         self.entered=threading.Event();self.release=threading.Event()
