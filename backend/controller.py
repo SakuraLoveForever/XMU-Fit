@@ -132,8 +132,16 @@ class Bridge:
                 pass
         if self.runtime.settings['minimized'] and self.runtime.enable_tray():
             self.visible = False
+        if not offline and self.app.client and self.f.identity:
+            self.app.after(500, self._auto_validate_login)
         if offline:
             self.seed_slots()
+
+    def _auto_validate_login(self):
+        if (not self.offline and not self.app._closing and self.app.client
+                and self.f.identity and not self.f.identity.busy
+                and not self.app.monitoring and not (self.tasks and self.tasks.occupied)):
+            self.f.identity.validate()
 
     def install_dialogs(self):
         """Give native confirmations a foreground owner while controller stays hidden."""

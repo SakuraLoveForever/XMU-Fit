@@ -110,7 +110,7 @@ class DesktopFeatures:
             ttk.Label(pages["我的预约"], text="订单模块尚未安装").pack()
         try:
             from identity_view import IdentityPanel
-            self.identity = IdentityPanel(pages["系统设置"], on_session_changed=self.session_changed)
+            self.identity = IdentityPanel(pages["系统设置"], on_session_changed=self.session_changed, on_status=self.identity_status_changed)
             self.identity.pack(fill="x", padx=12, pady=12)
         except ImportError:
             self.identity = None
@@ -192,6 +192,14 @@ class DesktopFeatures:
             self.app.client is booking and not self.app.monitoring and
             not self.app.submitting and not self.app.busy and not self.app._closing)
         return read
+
+    def identity_status_changed(self, status):
+        if self.app._closing:
+            return
+        if status.state == 'valid':
+            self.app.account.configure(text='登录有效')
+        elif status.state in ('expired', 'invalid', 'missing', 'changed', 'network'):
+            self.app.account.configure(text=status.label)
 
     def session_changed(self):
         if self.app._closing:return

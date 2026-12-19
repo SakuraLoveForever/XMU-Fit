@@ -81,3 +81,21 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 unpack_windows(archive, "2.0.0")
             self.assertFalse((Path(folder) / "bad").exists())
+
+    @patch("software_update.requests.head")
+    @patch("software_update.requests.get")
+    def test_api_rate_limit_falls_back_to_web_release_redirect(self, get, head):
+        import requests
+        check = UpdateCheck("1.1.4")
+        rate_limited = Mock()
+        rate_limited.raise_for_status.side_effect = requests.HTTPError("403 rate limit")
+        redirected = Mock(url=f"https://github.com/{REPO}/releases/tag/v1.1.5")
+        get.side_effect = [rate_limited, redirected]
+        head.return_value = Mock(status_code=200)
+        check._fetch()
+        self.assertEqual(check.state.get("available"), "1.1.5", check.state)
+        check_same = UpdateCheck("1.1.5")
+        get.side_effect = [rate_limited, redirected]
+        check_same._fetch()
+        self.assertNotIn("available", check_same.state)
+        self.assertIn("已是最新版本", check_same.state["message"])

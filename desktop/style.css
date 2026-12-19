@@ -421,7 +421,7 @@ header.titlebar h1 {
 }
 .profile {
   color: #edf0f7 !important;
-  max-width: 150px;
+  max-width: 240px;
 }
 .profile span {
   overflow: hidden;
@@ -620,14 +620,15 @@ main.locked-main {
   gap: 12px;
 }
 
-/* Single-row Venue Strip */
+/* Venue Strip (auto-wraps cleanly so full venue name stays readable) */
 .venue-strip {
   border-radius: 16px;
   padding: 10px 14px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
   flex-shrink: 0;
 }
 .hero {
@@ -635,7 +636,7 @@ main.locked-main {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 260px;
 }
 .eyebrow {
   padding: 2px 8px;

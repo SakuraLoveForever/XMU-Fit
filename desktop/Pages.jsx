@@ -1215,22 +1215,27 @@ function Account({ s, settings, runtime, run, send, busy, browserMode }) {
 
           <div className="v-recess update-card">
             <div>
-              <strong>软件版本 {settings.version || "v1.1.3"}</strong>
-              <small>{settings.update?.message || "在线更新会先检查版本，经你确认后下载"}</small>
+              <strong>软件版本 {settings.version || "v1.1.4"}</strong>
+              <small>{settings.update?.message || "默认支持 GitHub Release 自动在线更新，也可直接前往发布页手动下载"}</small>
             </div>
-            {settings.update?.ready ? (
-              <button type="button" className="btn-ghost" disabled={busy} onClick={() => run("update_install")}>
-                安装 v{settings.update.ready}
+            <div className="update-actions">
+              {settings.update?.ready ? (
+                <button type="button" className="btn-ghost" disabled={busy} onClick={() => run("update_install")}>
+                  立即安装 v{settings.update.ready}
+                </button>
+              ) : settings.update?.available ? (
+                <button type="button" className="btn-ghost" disabled={busy} onClick={() => run("update_online")}>
+                  在线更新 v{settings.update.available}
+                </button>
+              ) : (
+                <button type="button" className="btn-ghost" disabled={busy || settings.update?.checking} onClick={() => run("update_check")}>
+                  {settings.update?.checking ? "检查中…" : "在线检查更新"}
+                </button>
+              )}
+              <button type="button" className="btn-ghost" disabled={busy || s.offline} onClick={() => run("update_releases")}>
+                GitHub 发布页
               </button>
-            ) : settings.update?.available ? (
-              <button type="button" className="btn-ghost" disabled={busy} onClick={() => run("update_online")}>
-                下载 v{settings.update.available}
-              </button>
-            ) : (
-              <button type="button" className="btn-ghost" disabled={busy || settings.update?.checking} onClick={() => run("update_check")}>
-                {settings.update?.checking ? "检查中…" : "检查更新"}
-              </button>
-            )}
+            </div>
           </div>
         </div>
         {!browserMode && (

@@ -34,20 +34,45 @@ class UpdateCheck:
             self.state = {"checking": True, "message": "正在查询 GitHub Releases…"}
             threading.Thread(target=self._fetch, daemon=True).start()
 
+    def _fetch_via_redirect(self, headers):
+        response = requests.get(f"https://github.com/{REPO}/releases/latest", timeout=(5, 10),
+                                allow_redirects=True, headers=headers)
+        response.raise_for_status()
+        match = re.search(r"/releases/tag/v([0-9]+[.][0-9]+[.][0-9]+)(?:[/?#]|$)", response.url or "")
+        if not match:
+            raise ValueError("无法解析最新版本标签")
+        latest = match.group(1)
+        if version_tuple(latest) <= version_tuple(self.version):
+            self.state = {"message": f"已是最新版本（v{self.version}）。"}
+            return
+        asset_url = f"https://github.com/{REPO}/releases/download/v{latest}/XMU-Fit-v{latest}-{PACKAGE}"
+        probe = requests.head(asset_url, timeout=(5, 10), allow_redirects=True, headers=headers)
+        if probe.status_code < 400:
+            self.state = {"available": latest, "message": f"发现新版 v{latest}，可点击在线更新或前往发布页下载。"}
+        else:
+            self.state = {"message": "新版本尚未提供此平台的安装包。"}
+
     def _fetch(self):
+        headers = {"User-Agent": f"XMU-Fit/{self.version or '1.0.0'}", "Accept": "application/vnd.github+json"}
         try:
-            response = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=(4, 8))
+            response = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                    timeout=(4, 8), headers=headers)
             response.raise_for_status()
             data = response.json()
             latest = data["tag_name"].removeprefix("v")
             if version_tuple(latest) <= version_tuple(self.version):
-                self.state = {"message": "已是最新版本。"}
+                self.state = {"message": f"已是最新版本（v{self.version}）。"}
             elif any(a["name"] == f"XMU-Fit-v{latest}-{PACKAGE}" for a in data["assets"]):
-                self.state = {"available": latest, "message": f"发现新版 v{latest}，可在线下载并校验。"}
+                self.state = {"available": latest, "message": f"发现新版 v{latest}，可点击在线更新或前往发布页下载。"}
             else:
                 self.state = {"message": "新版本尚未提供此平台的安装包。"}
-        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
-            self.state = {"message": "无法查询更新，请检查网络后重试。"}
+        except requests.RequestException:
+            try:
+                self._fetch_via_redirect({"User-Agent": headers["User-Agent"]})
+            except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+                self.state = {"message": "无法查询更新，请检查网络或点击「GitHub 发布页」手动查看。"}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self.state = {"message": "无法查询更新，请检查网络或点击「GitHub 发布页」手动查看。"}
 
     def download(self):
         version = self.state.get("available")

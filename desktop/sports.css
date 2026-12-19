@@ -4,18 +4,21 @@
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
+  max-width: 100%;
   min-width: 0;
 }
 .sports-body {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  max-width: 100%;
 }
 .sports-presets {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 .sports-preset-load {
   padding: 4px 10px;

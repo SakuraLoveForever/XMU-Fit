@@ -13,10 +13,11 @@ from identity import IdentityManager
 from connection_diagnostics import DiagnosticsWindow
 
 class IdentityPanel(ttk.Frame):
-    def __init__(self,parent,on_session_changed=None,manager=None):
+    def __init__(self,parent,on_session_changed=None,manager=None,on_status=None):
         super().__init__(parent,padding=10)
         self.manager=manager or IdentityManager()
         self.on_session_changed=on_session_changed or (lambda:None)
+        self.on_status=on_status or (lambda status:None)
         self.events=queue.Queue();self.busy=False;self.process=None;self.diagnostic=None
         self.status=tk.StringVar(value=self.manager.snapshot().label)
         ttk.Label(self,text='小程序会话与后台认证',font=('Microsoft YaHei UI',12,'bold')).pack(anchor='w')
@@ -106,6 +107,7 @@ class IdentityPanel(ttk.Frame):
             if kind=='state':
                 suffix=(' · 最近验证 '+datetime.fromtimestamp(value.checked_at).strftime('%m-%d %H:%M:%S')) if value.checked_at else ''
                 self.status.set(value.label+suffix)
+                self.on_status(value)
                 if value.state=='valid':self.on_session_changed()
             else:self.status.set(value)
         self._timer=self.winfo_toplevel().after(150,self.tick)
