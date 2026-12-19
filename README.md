@@ -259,8 +259,8 @@ Sign in via WeCom QR code or the built-in school auth window. Auto-booking on la
 
 <a href="https://www.star-history.com/#SakuraLoveForever/XMU-Fit&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=SakuraLoveForever/XMU-Fit&type=date&legend=top-left&theme=dark" />
-    <img alt="XMU Fit Star History" width="680" src="https://api.star-history.com/svg?repos=SakuraLoveForever/XMU-Fit&type=date&legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=SakuraLoveForever/XMU-Fit&type=Date&legend=top-left&theme=dark" />
+    <img alt="XMU Fit Star History" width="680" src="https://api.star-history.com/svg?repos=SakuraLoveForever/XMU-Fit&type=Date&legend=top-left" />
   </picture>
 </a>
 
