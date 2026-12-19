@@ -3,12 +3,64 @@
 use std::os::windows::process::CommandExt;
 use serde_json::{json, Value};
 use std::{env, io::{BufRead,BufReader,Write},
-    process::{Command,Stdio}, sync::mpsc, time::Duration};
+    process::{Command,Stdio},
+    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
+    time::{Duration, Instant}};
 use tauri::{Manager,WebviewWindow};
 
 type Reply=Result<Value,String>;
 type Job=(Value,Option<mpsc::Sender<Reply>>);
-struct Link { tx:mpsc::Sender<Job>, verify:bool }
+struct Link { tx:mpsc::Sender<Job>, verify:bool, skip:Arc<AtomicBool> }
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn spawn_overlay(app: &tauri::AppHandle, label: &str, url: &str, w: f64, h: f64) -> Option<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window(label) {
+        let _ = existing.destroy();
+    }
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        label,
+        tauri::WebviewUrl::App(url.into()),
+    )
+    .title("")
+    .inner_size(w, h)
+    .center()
+    .decorations(false)
+    .resizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .visible(true)
+    .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0));
+    #[cfg(windows)]
+    {
+        builder = builder.no_redirection_bitmap(true);
+    }
+    builder.build().ok()
+}
+
+fn wait_interruptible(total: Duration, skip: &AtomicBool) {
+    let start = Instant::now();
+    while start.elapsed() < total {
+        if skip.load(Ordering::SeqCst) {
+            break;
+        }
+        let rem = total.saturating_sub(start.elapsed());
+        std::thread::sleep(rem.min(Duration::from_millis(25)));
+    }
+}
 
 #[cfg(target_os="macos")]
 async fn snapshot(window: WebviewWindow, name: &str) -> Reply {
@@ -36,6 +88,17 @@ async fn snapshot(window: WebviewWindow, name: &str) -> Reply {
 
 #[tauri::command]
 async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)->Reply{
+    if matches!(window.label(), "splash" | "tray-wake") {
+        if payload["action"]=="splash_skip" {
+            link.skip.store(true, Ordering::SeqCst);
+            return Ok(json!(true));
+        }
+        if payload["action"]=="win_drag" {
+            let _ = window.start_dragging();
+            return Ok(json!(true));
+        }
+        return Err("窗口无效".into());
+    }
     if window.label()!="main" {return Err("窗口无效".into())}
     #[cfg(target_os="macos")]
     if link.verify && payload["action"]=="verify_snapshot" {
@@ -80,7 +143,14 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
         .map_err(|_|"本机服务已退出")?
 }
 
-fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box<dyn std::error::Error>> {
+fn serve(
+    window:WebviewWindow,
+    rx:mpsc::Receiver<Job>,
+    verify:bool,
+    mut splash:Option<WebviewWindow>,
+    boot_start:Instant,
+    skip:Arc<AtomicBool>,
+)->Result<(),Box<dyn std::error::Error>> {
     let exe=env::current_exe()?;
     #[cfg(windows)]
     let mut cmd = {
@@ -108,20 +178,23 @@ fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box
     let mut child=cmd.spawn()?;
     let mut input=child.stdin.take().unwrap();
     let mut output=BufReader::new(child.stdout.take().unwrap());
-    let mut revision=None;
+    let mut revision: Option<(bool, Option<u64>)>=None;
     loop {
-        let (payload,reply)=match rx.recv_timeout(Duration::from_millis(1000)){
+        let wait_ms = if matches!(revision, Some((false, _))) { 250 } else { 1000 };
+        let (payload,reply)=match rx.recv_timeout(Duration::from_millis(wait_ms)){
             Ok(job)=>job,
             Err(mpsc::RecvTimeoutError::Timeout)=>(json!({"action":"snapshot"}),None),
             Err(_)=>break
         };
         let mut line=String::new();
         if writeln!(input,"{}",payload).is_err() || output.read_line(&mut line)?==0 {
+            if let Some(sp)=splash.take() { let _=sp.destroy(); }
             if !child.wait()?.success(){return Err("backend failed".into())}
             break
         }
         let mut state:Value=serde_json::from_str(&line)?;
         if state["closed"]==true {
+            if let Some(sp)=splash.take() { let _=sp.destroy(); }
             if let Some(tx)=reply {let _=tx.send(Ok(state));}
             break
         }
@@ -133,13 +206,79 @@ fn serve(window:WebviewWindow,rx:mpsc::Receiver<Job>,verify:bool)->Result<(),Box
         else if let Some(visible)=state["ui"]["visible"].as_bool(){
             let current=(visible,state["ui"]["revision"].as_u64());
             if revision!=Some(current){
-                if visible {window.show()?;window.unminimize()?;window.set_focus()?;}
-                else {window.hide()?;}
-                revision=Some(current);
+                let prev = revision;
+                revision = Some(current);
+                if visible {
+                    if prev.is_none() {
+                        if let Some(sp) = splash.take() {
+                            let min_dur = Duration::from_millis(1220);
+                            if boot_start.elapsed() < min_dur {
+                                wait_interruptible(min_dur.saturating_sub(boot_start.elapsed()), &skip);
+                            }
+                            if !skip.load(Ordering::SeqCst) {
+                                let _ = sp.eval("window.__splashReady && window.__splashReady()");
+                                wait_interruptible(Duration::from_millis(240), &skip);
+                            }
+                            let _ = window.eval("window.__prepareUnfold && window.__prepareUnfold('boot')");
+                            window.show()?;window.unminimize()?;window.set_focus()?;
+                            std::thread::sleep(Duration::from_millis(75));
+                            let _ = sp.destroy();
+                        } else {
+                            window.show()?;window.unminimize()?;window.set_focus()?;
+                        }
+                    } else {
+                        let prev_visible = prev.map(|p| p.0).unwrap_or(false);
+                        let from_tray = !prev_visible || window.is_minimized().unwrap_or(false);
+                        if from_tray {
+                            skip.store(false, Ordering::SeqCst);
+                            let page = state["ui"]["page"].as_str().unwrap_or("预约大厅");
+                            let queue_active = state["queue"]["running"] == true
+                                || state["queue"]["paused"] == true
+                                || state["queue"]["busy"] == true;
+                            let monitoring = state["monitoring"] == true;
+                            let submitting = state["submitting"] == true;
+                            let is_live = queue_active || monitoring || submitting;
+                            let status_tag = if queue_active {
+                                if state["queue"]["paused"] == true { "QUEUE PAUSED" } else { "QUEUE ACTIVE" }
+                            } else if monitoring {
+                                "SCANNING"
+                            } else if submitting {
+                                "BOOKING"
+                            } else {
+                                "STANDBY READY"
+                            };
+                            let tray_url = format!(
+                                "splash.html?mode=tray&page={}&status={}&live={}",
+                                pct_encode(page),
+                                pct_encode(status_tag),
+                                if is_live { "1" } else { "0" }
+                            );
+                            if let Some(tw) = spawn_overlay(window.app_handle(), "tray-wake", &tray_url, 500., 280.) {
+                                wait_interruptible(Duration::from_millis(560), &skip);
+                                if skip.load(Ordering::SeqCst) {
+                                    let _ = tw.eval("window.__trayBurst && window.__trayBurst()");
+                                }
+                                let _ = window.eval("window.__prepareUnfold && window.__prepareUnfold('tray')");
+                                window.show()?;window.unminimize()?;window.set_focus()?;
+                                std::thread::sleep(Duration::from_millis(90));
+                                let _ = tw.destroy();
+                            } else {
+                                window.show()?;window.unminimize()?;window.set_focus()?;
+                            }
+                        } else {
+                            let _ = window.eval("window.__prepareUnfold && window.__prepareUnfold('tray')");
+                            window.show()?;window.unminimize()?;window.set_focus()?;
+                        }
+                    }
+                } else {
+                    if let Some(sp) = splash.take() { let _ = sp.destroy(); }
+                    window.hide()?;
+                }
             }
         }
         if let Some(tx)=reply {let _=tx.send(Ok(state));}
     }
+    if let Some(sp)=splash.take() { let _=sp.destroy(); }
     drop(input);
     child.wait()?;
     window.app_handle().exit(0);
@@ -175,13 +314,22 @@ fn main(){
     if env::args().nth(1).as_deref()==Some("--official-login") {return official_login()}
     let verify=env::args().nth(1).as_deref()==Some("--verify");
     let (tx,rx)=mpsc::channel::<Job>();
+    let skip=Arc::new(AtomicBool::new(false));
+    let skip_serve=skip.clone();
     #[cfg(target_os="macos")]
     let events=tx.clone();
     let builder=tauri::Builder::default()
-        .manage(Link{tx:tx.clone(),verify})
+        .manage(Link{tx:tx.clone(),verify,skip})
         .invoke_handler(tauri::generate_handler![request])
         .setup(move|app|{
             let window=app.get_webview_window("main").unwrap();
+            let boot_start=Instant::now();
+            let splash = if !verify {
+                let splash_url = format!("splash.html?mode=boot&ver=v{}", env!("CARGO_PKG_VERSION"));
+                spawn_overlay(app.handle(), "splash", &splash_url, 440., 380.)
+            } else {
+                None
+            };
             // WKWebView throttles timers in hidden windows. Exercise an active
             // WebKit view on the isolated runner, using only synthetic data.
             #[cfg(target_os="macos")]
@@ -194,16 +342,18 @@ fn main(){
                 window.set_focus()?;
             }
             std::thread::spawn(move||{
-                if serve(window.clone(),rx,verify).is_err(){
+                if serve(window.clone(),rx,verify,splash,boot_start,skip_serve).is_err(){
                     if verify {window.app_handle().exit(2);}
                     else {let _=window.show();let _=window.set_focus();}
                 }
             });
             Ok(())
         })
-        .on_window_event(move|_,event|{
-            if let tauri::WindowEvent::CloseRequested{api,..}=event {
-                if tx.send((json!({"action":"window_close"}),None)).is_ok(){api.prevent_close();}
+        .on_window_event(move|window,event|{
+            if window.label()=="main" {
+                if let tauri::WindowEvent::CloseRequested{api,..}=event {
+                    if tx.send((json!({"action":"window_close"}),None)).is_ok(){api.prevent_close();}
+                }
             }
         });
     #[cfg(windows)]

@@ -1,0 +1,467 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#stage {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent !important;
+  user-select: none;
+  font: 13px/1.45 "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
+  color: #f5f6fc;
+}
+
+#stage {
+  display: grid;
+  place-items: center;
+}
+
+/* Animated . -> .. -> ... dots */
+.live-dots {
+  display: inline-flex;
+  width: 1.15em;
+  letter-spacing: 0.04em;
+  margin-left: 1px;
+}
+.live-dots i {
+  font-style: normal;
+  animation: liveDot1 1.1s steps(1, end) infinite;
+}
+.live-dots i:nth-child(2) { animation-name: liveDot2; }
+.live-dots i:nth-child(3) { animation-name: liveDot3; }
+@keyframes liveDot1 { 0%, 100% { opacity: 1; } }
+@keyframes liveDot2 { 0%, 33.3% { opacity: 0; } 33.4%, 100% { opacity: 1; } }
+@keyframes liveDot3 { 0%, 66.6% { opacity: 0; } 66.7%, 100% { opacity: 1; } }
+
+/* =========================================================
+   MODE 1: COLD START — Floating Transparent Quantum Core
+   Zero rectangular frame; pure floating emblem + glass pod
+   ========================================================= */
+.boot-float {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 24px;
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 260ms ease;
+}
+.boot-float.is-exit {
+  opacity: 0;
+  transform: scale(1.1);
+  filter: blur(4px);
+}
+
+.bf-emblem {
+  position: relative;
+  width: 176px;
+  height: 176px;
+  display: grid;
+  place-items: center;
+  animation: bfPopIn 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Soft circular halo that fades completely to 0 well inside bounds */
+.bf-halo {
+  position: absolute;
+  width: 146px;
+  height: 146px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(124, 92, 255, 0.52) 0%,
+    rgba(93, 242, 184, 0.16) 44%,
+    transparent 70%
+  );
+  animation: bfHaloPulse 2.2s ease-in-out infinite alternate;
+}
+
+.bf-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 0 8px rgba(108, 78, 242, 0.65));
+}
+.bf-ring-cw {
+  transform-origin: 88px 88px;
+  animation: spinCW 8.5s linear infinite;
+}
+.bf-ring-ccw {
+  transform-origin: 88px 88px;
+  animation: spinCCW 6s linear infinite;
+}
+
+.bf-core {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  border-radius: 22px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: linear-gradient(150deg, rgba(46, 30, 96, 0.96) 0%, rgba(16, 13, 34, 0.96) 62%, rgba(10, 8, 22, 0.98) 100%);
+  border: 1.5px solid rgba(206, 190, 255, 0.45);
+  box-shadow:
+    0 16px 34px rgba(5, 3, 14, 0.62),
+    0 0 28px rgba(124, 92, 255, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36);
+  transition: border-color 260ms ease, box-shadow 260ms ease;
+}
+.bf-core.is-ready {
+  border-color: rgba(93, 242, 184, 0.85);
+  box-shadow:
+    0 16px 34px rgba(5, 3, 14, 0.62),
+    0 0 36px rgba(93, 242, 184, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.48);
+}
+
+.bf-sheen {
+  position: absolute;
+  inset: -45%;
+  background: linear-gradient(115deg, transparent 36%, rgba(255, 255, 255, 0.36) 50%, transparent 64%);
+  transform: translateX(-115%);
+  animation: sheenGlide 1.35s cubic-bezier(0.22, 1, 0.36, 1) 200ms both;
+}
+
+.bf-x {
+  width: 42px;
+  height: 42px;
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 0 10px rgba(184, 158, 255, 0.65));
+}
+.bf-x-s1,
+.bf-x-s2 {
+  stroke-dasharray: 32;
+  stroke-dashoffset: 32;
+}
+.bf-x-s1 { animation: strokeDraw 460ms cubic-bezier(0.22, 1, 0.36, 1) 120ms forwards; }
+.bf-x-s2 { animation: strokeDraw 460ms cubic-bezier(0.22, 1, 0.36, 1) 230ms forwards; }
+
+/* Floating dark-frosted capsule pod — readable over ANY wallpaper or bright app */
+.bf-pod {
+  width: 286px;
+  padding: 13px 18px 14px;
+  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  background: linear-gradient(160deg, rgba(22, 18, 44, 0.92), rgba(10, 9, 22, 0.94));
+  border: 1px solid rgba(188, 166, 255, 0.34);
+  box-shadow:
+    0 18px 42px rgba(5, 3, 14, 0.58),
+    0 0 24px rgba(108, 78, 242, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  animation: bfPodRise 500ms cubic-bezier(0.22, 1, 0.36, 1) 150ms both;
+  transition: border-color 260ms ease, box-shadow 260ms ease;
+}
+.bf-pod.is-ready {
+  border-color: rgba(93, 242, 184, 0.52);
+  box-shadow:
+    0 18px 42px rgba(5, 3, 14, 0.58),
+    0 0 28px rgba(93, 242, 184, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.bf-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.bf-title {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.26em;
+  padding-left: 0.26em;
+  background: linear-gradient(180deg, #ffffff 0%, #e4dcff 60%, #b496ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.bf-ver {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 600 10px/1.2 Consolas, monospace;
+  color: #d6c8ff;
+  background: rgba(139, 92, 246, 0.22);
+  border: 1px solid rgba(184, 158, 255, 0.32);
+}
+
+.bf-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.bf-beam {
+  height: 100%;
+  width: 24%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6c4ef2 0%, #a980ff 58%, #5df2b8 100%);
+  box-shadow: 0 0 12px rgba(169, 128, 255, 0.85);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.bf-pod.is-ready .bf-beam {
+  background: linear-gradient(90deg, #7c5cff 0%, #5df2b8 100%);
+  box-shadow: 0 0 14px rgba(93, 242, 184, 0.9);
+}
+
+.bf-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: #cbd2e6;
+  letter-spacing: 0.03em;
+}
+.bf-pod.is-ready .bf-status {
+  color: #5df2b8;
+  font-weight: 500;
+}
+
+.bf-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #a980ff;
+  box-shadow: 0 0 10px #a980ff;
+  animation: ledPulse 1s ease-in-out infinite;
+}
+.bf-pod.is-ready .bf-led {
+  background: #5df2b8;
+  box-shadow: 0 0 12px #5df2b8;
+  animation: none;
+}
+
+/* =========================================================
+   MODE 2: TRAY WAKE — Floating Prism Blade & Iris Key Animation
+   Plays directly over desktop/apps, then bursts outward as main unfolds
+   ========================================================= */
+.tray-float {
+  position: relative;
+  width: 460px;
+  height: 240px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  transition: opacity 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.tray-float.is-burst {
+  opacity: 0;
+  transform: scale(1.22);
+}
+
+/* Horizontal prism light blade (fades cleanly to transparent well before edges) */
+.tf-blade {
+  position: absolute;
+  left: 28px;
+  right: 28px;
+  top: 88px;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(108, 78, 242, 0.4) 16%,
+    #a980ff 38%,
+    #ffffff 50%,
+    #5df2b8 62%,
+    rgba(56, 189, 248, 0.4) 84%,
+    transparent 100%
+  );
+  box-shadow:
+    0 0 16px rgba(169, 128, 255, 0.9),
+    0 0 32px rgba(93, 242, 184, 0.55);
+  transform-origin: center;
+  animation: tfBladeSweep 540ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tf-iris {
+  position: absolute;
+  top: 88px;
+  left: 50%;
+  width: 82px;
+  height: 82px;
+  margin: -41px 0 0 -41px;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.tf-iris-a {
+  border: 2px solid rgba(169, 128, 255, 0.85);
+  box-shadow: 0 0 18px rgba(139, 92, 246, 0.55);
+  animation: tfIrisExpand 560ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.tf-iris-b {
+  border: 1.5px solid rgba(93, 242, 184, 0.78);
+  animation: tfIrisExpand 580ms cubic-bezier(0.16, 1, 0.3, 1) 75ms both;
+}
+.tray-float.is-live .tf-iris-a {
+  border-color: rgba(93, 242, 184, 0.9);
+  box-shadow: 0 0 22px rgba(93, 242, 184, 0.65);
+}
+
+/* Floating 45deg Diamond Prism Emblem */
+.tf-diamond {
+  position: relative;
+  z-index: 2;
+  width: 56px;
+  height: 56px;
+  border-radius: 15px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, rgba(44, 28, 92, 0.96), rgba(12, 10, 28, 0.98));
+  border: 1.5px solid rgba(206, 190, 255, 0.62);
+  box-shadow:
+    0 12px 28px rgba(4, 2, 14, 0.64),
+    0 0 28px rgba(139, 92, 246, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36);
+  animation: tfDiamondPop 440ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.tray-float.is-live .tf-diamond {
+  border-color: rgba(93, 242, 184, 0.78);
+  box-shadow:
+    0 12px 28px rgba(4, 2, 14, 0.64),
+    0 0 32px rgba(93, 242, 184, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+
+.tf-diamond svg {
+  width: 28px;
+  height: 28px;
+  transform: rotate(-45deg);
+}
+
+/* Compact Floating Wake Capsule */
+.tf-pill {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 18px 10px 14px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(155deg, rgba(24, 19, 48, 0.94), rgba(10, 9, 22, 0.96));
+  border: 1px solid rgba(192, 172, 255, 0.42);
+  box-shadow:
+    0 14px 34px rgba(4, 2, 14, 0.62),
+    0 0 24px rgba(124, 92, 255, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  animation: tfPillRise 420ms cubic-bezier(0.16, 1, 0.3, 1) 70ms both;
+}
+.tray-float.is-live .tf-pill {
+  border-color: rgba(93, 242, 184, 0.54);
+  box-shadow:
+    0 14px 34px rgba(4, 2, 14, 0.62),
+    0 0 28px rgba(93, 242, 184, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.tf-pill::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  background: linear-gradient(90deg, #6c4ef2, #a980ff, #5df2b8);
+  transform-origin: left;
+  animation: tfEnergyFill 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #a980ff;
+  box-shadow: 0 0 10px #a980ff;
+}
+.tray-float.is-live .tf-dot {
+  background: #5df2b8;
+  box-shadow: 0 0 12px #5df2b8;
+}
+
+.tf-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.tf-kicker {
+  font: 600 10.5px/1 Consolas, "Segoe UI Variable", monospace;
+  letter-spacing: 0.12em;
+  color: #c4b5fd;
+  text-transform: uppercase;
+}
+.tray-float.is-live .tf-kicker {
+  color: #5df2b8;
+}
+.tf-sep {
+  color: rgba(166, 176, 200, 0.45);
+}
+.tf-page {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: 0.04em;
+}
+
+/* Shared Keyframes */
+@keyframes spinCW { to { transform: rotate(360deg); } }
+@keyframes spinCCW { to { transform: rotate(-360deg); } }
+@keyframes strokeDraw { to { stroke-dashoffset: 0; } }
+@keyframes sheenGlide { from { transform: translateX(-115%); } to { transform: translateX(120%); } }
+@keyframes ledPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+@keyframes bfPopIn {
+  from { opacity: 0; transform: scale(0.76); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes bfPodRise {
+  from { opacity: 0; transform: translateY(12px) scale(0.94); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes bfHaloPulse {
+  from { transform: scale(0.92); opacity: 0.78; }
+  to { transform: scale(1.06); opacity: 1; }
+}
+
+@keyframes tfBladeSweep {
+  0% { transform: scaleX(0.02); opacity: 0; }
+  28% { transform: scaleX(1); opacity: 1; }
+  75% { transform: scaleX(1); opacity: 0.78; }
+  100% { transform: scaleX(1.04); opacity: 0; }
+}
+@keyframes tfIrisExpand {
+  0% { transform: scale(0.45); opacity: 0; }
+  22% { opacity: 0.92; }
+  100% { transform: scale(2.15); opacity: 0; }
+}
+@keyframes tfDiamondPop {
+  0% { opacity: 0; transform: rotate(0deg) scale(0.45); }
+  100% { opacity: 1; transform: rotate(45deg) scale(1); }
+}
+@keyframes tfPillRise {
+  0% { opacity: 0; transform: translateY(12px) scale(0.88); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes tfEnergyFill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}

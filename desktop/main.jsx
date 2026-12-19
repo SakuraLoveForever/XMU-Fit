@@ -36,8 +36,6 @@ import "./style.css";
 import Strength from "./Strength";
 import Pages from "./Pages";
 import LiveText from "./LiveText";
-import BootSplash from "./BootSplash";
-import TrayWake from "./TrayWake";
 import { verify } from "./verify";
 
 const nav = [
@@ -754,9 +752,10 @@ function App() {
     [error, warn] = useState(""),
     [fatal, fail] = useState(false);
   const rev = useRef(-1),
-    wasHidden = useRef(false),
     disconnected = useRef(false),
     main = useRef(),
+    shellRef = useRef(),
+    unfoldTimer = useRef(null),
     testing = useRef(false),
     busy = useRef(0);
   const [initialTab, tab] = useState("policy");
@@ -765,12 +764,24 @@ function App() {
   const [reduce, motion] = useState(() => localStorage.getItem("reduce") === "1");
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
-  const [bootDone, setBootDone] = useState(false);
-  const [justRevealed, setJustRevealed] = useState(false);
-  const [wakeSeq, setWakeSeq] = useState(0);
-  const [wakeActive, setWakeActive] = useState(false);
-  const [trayLift, setTrayLift] = useState(false);
   const reducedNow = reduce || !!s?.verifyReduce;
+
+  useEffect(() => {
+    window.__prepareUnfold = (kind) => {
+      const el = shellRef.current;
+      if (!el || el.dataset.reduce === "true") return;
+      clearTimeout(unfoldTimer.current);
+      el.classList.remove("is-boot-unfold", "is-tray-unfold");
+      void el.offsetWidth;
+      const cls = kind === "tray" ? "is-tray-unfold" : "is-boot-unfold";
+      el.classList.add(cls);
+      unfoldTimer.current = setTimeout(() => el.classList.remove(cls), 520);
+    };
+    return () => {
+      delete window.__prepareUnfold;
+      clearTimeout(unfoldTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -828,23 +839,9 @@ function App() {
       if (r.error) warn(r.error);
       else if (action !== "snapshot") warn("");
       if (r.ui) {
-        const firstSync = rev.current === -1;
-        const revChanged = rev.current !== r.ui.revision;
-        if (revChanged) {
+        if (rev.current !== r.ui.revision) {
           rev.current = r.ui.revision;
           go(nav.find((n) => n[1] === r.ui.page)?.[0] || "home");
-        }
-        if (!browserMode && !r.verify) {
-          if (r.ui.visible === false) {
-            wasHidden.current = true;
-            if (firstSync) setBootDone(true);
-          } else if (r.ui.visible === true && !firstSync && (wasHidden.current || revChanged)) {
-            wasHidden.current = false;
-            setBootDone(true);
-            setWakeSeq((n) => n + 1);
-            setWakeActive(true);
-            setTrayLift(true);
-          }
         }
         update(r);
       }
@@ -888,62 +885,24 @@ function App() {
 
   if (!s || fatal)
     return (
-      <BootSplash
-        key="boot-wait"
-        ready={false}
-        fatal={fatal}
-        browserMode={browserMode}
-        reduce={reducedNow}
-        onDrag={startDrag}
-      />
+      <div className="loading">
+        {fatal ? (
+          browserMode ? fatal : "本机服务连接中断，请关闭窗口并重新启动。"
+        ) : (
+          <>
+            <LoaderCircle className="spin" />
+            <LiveText text="正在连接本机预约服务…" />
+          </>
+        )}
+      </div>
     );
 
   const queueActive = s.queue?.running || s.queue?.paused || s.queue?.busy;
   const controls = queueActive ? { ...s, busy: true } : s;
   const activeEngine = s.monitoring || queueActive;
-  const showBoot = !bootDone && !s.verify && s.ui?.visible !== false;
-  const pageName = nav.find((n) => n[0] === page)?.[1] || "预约大厅";
-  const wakeLabel = queueActive
-    ? s.queue.paused
-      ? "QUEUE PAUSED"
-      : "QUEUE ACTIVE"
-    : s.monitoring
-      ? `SCANNING · ${s.poll_seconds}s`
-      : s.submitting
-        ? "BOOKING"
-        : "STANDBY READY";
 
   return (
-    <>
-    {showBoot && (
-      <BootSplash
-        key={browserMode ? "boot-wait" : "boot-live"}
-        ready={true}
-        version={s.settings?.version}
-        fatal={false}
-        browserMode={browserMode}
-        reduce={reducedNow}
-        onDrag={startDrag}
-        onDone={() => {
-          setBootDone(true);
-          setJustRevealed(true);
-        }}
-      />
-    )}
-    {wakeActive && !showBoot && !s.verify && (
-      <TrayWake
-        key={wakeSeq}
-        pageName={pageName}
-        liveLabel={wakeLabel}
-        isLive={activeEngine || s.submitting}
-        reduce={reducedNow}
-        onDone={() => {
-          setWakeActive(false);
-          setTrayLift(false);
-        }}
-      />
-    )}
-    <div className={"shell v-shell" + (justRevealed ? " is-boot-reveal" : "") + (trayLift ? " is-tray-lift" : "")} data-reduce={reducedNow}>
+    <div ref={shellRef} className="shell v-shell" data-reduce={reducedNow}>
       {/* 42px Frameless Optical Glass Titlebar */}
       <header className="titlebar" onMouseDown={startDrag}>
         <div className="brand-inline">
@@ -1141,7 +1100,6 @@ function App() {
         </div>
       </div>
     </div>
-    </>
   );
 }
 createRoot(document.getElementById("root")).render(<App />);
