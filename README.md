@@ -26,7 +26,7 @@
 
 <br />
 
-[在线体验](https://sakuraloveforever.github.io/XMU-Fit/) · [核心特性](#核心特性) · [快速开始](#快速开始) · [界面一览](#界面一览) · [系统架构](#系统架构) · [本地开发](#本地开发) · [加入交流群](#社区与反馈) · [English](#quick-start-en)
+[在线体验](https://sakuraloveforever.github.io/XMU-Fit/) · [核心特性](#核心特性) · [快速开始](#快速开始) · [界面一览](#界面一览) · [系统架构](#系统架构) · [本地开发](#本地开发) · [English](#quick-start-en)
 
 </div>
 
@@ -245,17 +245,9 @@ Sign in via WeCom QR code or the built-in school auth window. Auto-booking on la
 
 ---
 
-## 社区与反馈
+## Star 趋势
 
 <div align="center">
-
-<a href="docs/images/qq-group.png">
-  <img src="docs/images/community-banner.png" width="100%" alt="加入 XMU Fit QQ 交流群（点击查看高清二维码）" />
-</a>
-
-**QQ 交流群：`1138337214`** · 点击横幅查看高清入群二维码
-
-<br />
 
 <a href="https://www.star-history.com/#SakuraLoveForever/XMU-Fit&Date">
   <picture>
