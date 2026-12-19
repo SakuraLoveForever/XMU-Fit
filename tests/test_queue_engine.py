@@ -104,6 +104,23 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.engine.tick(saturday + timedelta(days=7)))
         self.assertEqual(self.engine.tick(saturday + timedelta(days=14))["date"], "2027-01-02")
 
+    def test_daily_rolling_weekly_task_advances_automatically_without_false_missed_error(self):
+        self.save(dict(mode="weekly", date="", weekdays=[0, 1, 2, 3, 4, 5, 6], time="06:59", advance=1))
+        self.command("start")
+        evening = datetime(2026, 12, 19, 19, 16)
+        self.assertIsNone(self.engine.tick(evening))
+        # Starting in the evening must NOT mark today/tomorrow morning as failed.
+        self.assertEqual(self.rows()[0]["status"], "waiting")
+        # Next start correctly looks ahead to 12-20 06:59 -> 2026-12-21 entry.
+        self.assertEqual(self.engine.next_start(evening), (datetime(2026, 12, 20, 6, 59), "2026-12-21"))
+        # Next morning at 06:59 it books 2026-12-21 automatically.
+        task1 = self.engine.tick(datetime(2026, 12, 20, 6, 59))
+        self.assertEqual(task1["date"], "2026-12-21")
+        self.engine.finish("success", "已预约")
+        # The following morning at 06:59 it automatically advances to 2026-12-22.
+        task2 = self.engine.tick(datetime(2026, 12, 21, 6, 59))
+        self.assertEqual(task2["date"], "2026-12-22")
+
     def test_serial_priority_retries_and_stop_after_success(self):
         backup, first, second = self.save(dict(fallback=True), {}, {})
         self.command("start")

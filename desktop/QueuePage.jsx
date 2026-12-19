@@ -16,16 +16,15 @@ const states = {
 };
 
 function newTask(preset, defaultTime = "07:00", defaultAdvance = 1) {
-  const date = beijingMinute(new Date(Date.now() + 86400000).toISOString()).slice(0, 10);
   return {
     id: "",
     preset: preset.id,
     title: preset.title,
     detail: preset.detail,
     enabled: true,
-    mode: "once",
-    date,
-    weekdays: [(new Date(date).getUTCDay() + 6) % 7],
+    mode: "weekly",
+    date: "",
+    weekdays: [0, 1, 2, 3, 4, 5, 6],
     skip: [],
     time: defaultTime || "07:00",
     advance: defaultAdvance,
@@ -37,6 +36,33 @@ function newTask(preset, defaultTime = "07:00", defaultAdvance = 1) {
   };
 }
 
+function nextRollingOccurrence(t, nowMs) {
+  if (t.mode !== "weekly" || !(t.weekdays || []).length || !t.time) return null;
+  const nowBj = beijingMinute(new Date(nowMs).toISOString()); // YYYY-MM-DDTHH:MM
+  const [todayStr, nowClock] = nowBj.split("T");
+  const baseMs = Date.parse(todayStr + "T00:00:00Z");
+  const skipSet = new Set(t.skip || []);
+  for (let offset = 0; offset <= 14; offset++) {
+    const entryMs = baseMs + offset * 86400000;
+    const entryDate = new Date(entryMs).toISOString().slice(0, 10);
+    const wd = (new Date(entryMs).getUTCDay() + 6) % 7;
+    if (!t.weekdays.includes(wd) || skipSet.has(entryDate)) continue;
+    const startMs = entryMs - (t.advance ? 86400000 : 0);
+    const startDate = new Date(startMs).toISOString().slice(0, 10);
+    const startStamp = startDate + "T" + t.time;
+    // Allow 5-minute active execution window before rolling to next day.
+    const [hh, mm] = t.time.split(":").map(Number);
+    const endMin = hh * 60 + mm + 5;
+    const endDate = new Date(startMs + (endMin >= 1440 ? 86400000 : 0)).toISOString().slice(0, 10);
+    const endClock = `${String(Math.floor((endMin % 1440) / 60)).padStart(2, "0")}:${String(endMin % 60).padStart(2, "0")}`;
+    const endStamp = endDate + "T" + endClock;
+    if (nowBj < endStamp) {
+      return { startDate, entryDate, active: nowBj >= startStamp && nowClock >= t.time };
+    }
+  }
+  return null;
+}
+
 function issue(t) {
   if (t.mode === "once" && !t.date) return "请选择入场日期";
   if (t.mode === "weekly" && !(t.weekdays || []).length) return "请选择入场星期";
@@ -45,13 +71,20 @@ function issue(t) {
   return "";
 }
 
-function summary(t) {
-  const date = t.mode === "once"
-    ? t.date
-    : "每周" + (t.weekdays || []).map((i) => days[i]).join("、") + ((t.skip || []).length ? `（跳过 ${t.skip.length} 天）` : "");
+function summary(t, nowMs) {
+  const allDays = t.mode === "weekly" && (t.weekdays || []).length === 7;
+  const skipNote = (t.skip || []).length ? `（跳过 ${t.skip.length} 天）` : "";
+  const next = nextRollingOccurrence(t, nowMs);
+  const schedule = t.mode === "once"
+    ? `${t.date} 入场 · ${t.advance ? "前一天 " : "当天 "}${t.time} 启动`
+    : [
+        (allDays ? `每天自动预约${t.advance ? "后一天" : "当天"}` : "每周" + (t.weekdays || []).map((i) => days[i]).join("、")) + skipNote,
+        next
+          ? `下次 ${next.startDate.slice(5)} ${t.time} 预约 ${next.entryDate.slice(5)} 入场`
+          : `${t.advance ? "前一天 " : "当天 "}${t.time} 启动`,
+      ].join(" · ");
   return [
-    date + " 入场",
-    (t.advance ? "前一天 " : "当天 ") + t.time + " 启动",
+    schedule,
     t.priority === "earliest" ? "早场优先" : "晚场优先",
     t.daily_limit === false ? "允许多场" : t.daily_limit ? "每日一场" : "",
   ].filter(Boolean).join(" · ");
@@ -67,9 +100,16 @@ function Editor({ task: t, change, slots }) {
       <div className="q-fields">
         <label>
           <span>入场安排</span>
-          <select value={t.mode} onChange={(e) => change(e.target.value === "once" ? { mode: "once", skip: [] } : { mode: "weekly" })}>
-            <option value="once">单次</option>
-            <option value="weekly">每周</option>
+          <select value={t.mode} onChange={(e) => {
+            if (e.target.value === "once") {
+              const tomorrow = beijingMinute(new Date(Date.now() + 86400000).toISOString()).slice(0, 10);
+              change({ mode: "once", date: t.date || tomorrow, skip: [] });
+            } else {
+              change({ mode: "weekly", date: "", weekdays: (t.weekdays || []).length ? t.weekdays : [0, 1, 2, 3, 4, 5, 6] });
+            }
+          }}>
+            <option value="weekly">每天 / 按周自动顺延</option>
+            <option value="once">仅单次指定日期</option>
           </select>
         </label>
         {t.mode === "once" && (
@@ -103,6 +143,10 @@ function Editor({ task: t, change, slots }) {
           <div className="q-weekdays" role="group" aria-label="入场星期">
             <span>入场星期</span>
             <div className="q-day-pills">
+              <button type="button" aria-pressed={(t.weekdays || []).length === 7}
+                onClick={() => change({ weekdays: [0, 1, 2, 3, 4, 5, 6] })}>
+                每天
+              </button>
               {days.map((day, i) => (
                 <button key={day} type="button" aria-pressed={t.weekdays.includes(i)}
                   onClick={() => change({ weekdays: toggleTime(t.weekdays, i).sort() })}>
@@ -165,6 +209,11 @@ export default function QueuePage({ s, send, go }) {
   const [defaultAdvance, setDefaultAdvance] = useState(
     () => Number(localStorage.getItem("queue_default_advance") ?? 1),
   );
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setClockMs(Date.now()), 15000);
+    return () => clearInterval(id);
+  }, []);
 
   function saveDefaultTime(val) {
     if (!val) return;
@@ -360,7 +409,7 @@ export default function QueuePage({ s, send, go }) {
                   </div>
                 </div>
                 <div className="q-task-meta">
-                  <span>{t.detail} · {summary(t)}</span>
+                  <span>{t.detail} · {summary(t, clockMs)}</span>
                   <div className="q-task-slots">
                     {t.any_time
                       ? <span className="q-slot-tag">全部可约时段</span>
