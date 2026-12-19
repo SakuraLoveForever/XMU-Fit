@@ -37,6 +37,7 @@ import Strength from "./Strength";
 import Pages from "./Pages";
 import LiveText from "./LiveText";
 import BootSplash from "./BootSplash";
+import TrayWake from "./TrayWake";
 import { verify } from "./verify";
 
 const nav = [
@@ -753,6 +754,7 @@ function App() {
     [error, warn] = useState(""),
     [fatal, fail] = useState(false);
   const rev = useRef(-1),
+    wasHidden = useRef(false),
     disconnected = useRef(false),
     main = useRef(),
     testing = useRef(false),
@@ -765,6 +767,9 @@ function App() {
   const [cmdQuery, setCmdQuery] = useState("");
   const [bootDone, setBootDone] = useState(false);
   const [justRevealed, setJustRevealed] = useState(false);
+  const [wakeSeq, setWakeSeq] = useState(0);
+  const [wakeActive, setWakeActive] = useState(false);
+  const [trayLift, setTrayLift] = useState(false);
   const reducedNow = reduce || !!s?.verifyReduce;
 
   useEffect(() => {
@@ -823,9 +828,23 @@ function App() {
       if (r.error) warn(r.error);
       else if (action !== "snapshot") warn("");
       if (r.ui) {
-        if (rev.current !== r.ui.revision) {
+        const firstSync = rev.current === -1;
+        const revChanged = rev.current !== r.ui.revision;
+        if (revChanged) {
           rev.current = r.ui.revision;
           go(nav.find((n) => n[1] === r.ui.page)?.[0] || "home");
+        }
+        if (!browserMode && !r.verify) {
+          if (r.ui.visible === false) {
+            wasHidden.current = true;
+            if (firstSync) setBootDone(true);
+          } else if (r.ui.visible === true && !firstSync && (wasHidden.current || revChanged)) {
+            wasHidden.current = false;
+            setBootDone(true);
+            setWakeSeq((n) => n + 1);
+            setWakeActive(true);
+            setTrayLift(true);
+          }
         }
         update(r);
       }
@@ -882,7 +901,17 @@ function App() {
   const queueActive = s.queue?.running || s.queue?.paused || s.queue?.busy;
   const controls = queueActive ? { ...s, busy: true } : s;
   const activeEngine = s.monitoring || queueActive;
-  const showBoot = !bootDone && !s.verify;
+  const showBoot = !bootDone && !s.verify && s.ui?.visible !== false;
+  const pageName = nav.find((n) => n[0] === page)?.[1] || "预约大厅";
+  const wakeLabel = queueActive
+    ? s.queue.paused
+      ? "QUEUE PAUSED"
+      : "QUEUE ACTIVE"
+    : s.monitoring
+      ? `SCANNING · ${s.poll_seconds}s`
+      : s.submitting
+        ? "BOOKING"
+        : "STANDBY READY";
 
   return (
     <>
@@ -901,7 +930,20 @@ function App() {
         }}
       />
     )}
-    <div className={"shell v-shell" + (justRevealed ? " is-boot-reveal" : "")} data-reduce={reducedNow}>
+    {wakeActive && !showBoot && !s.verify && (
+      <TrayWake
+        key={wakeSeq}
+        pageName={pageName}
+        liveLabel={wakeLabel}
+        isLive={activeEngine || s.submitting}
+        reduce={reducedNow}
+        onDone={() => {
+          setWakeActive(false);
+          setTrayLift(false);
+        }}
+      />
+    )}
+    <div className={"shell v-shell" + (justRevealed ? " is-boot-reveal" : "") + (trayLift ? " is-tray-lift" : "")} data-reduce={reducedNow}>
       {/* 42px Frameless Optical Glass Titlebar */}
       <header className="titlebar" onMouseDown={startDrag}>
         <div className="brand-inline">
