@@ -143,6 +143,25 @@ class SportsDeskTests(unittest.TestCase):
         self.assertEqual(self.o.records[0].state,"cancelled")
         self.o.refresh.assert_called_once()
 
+    def test_in_app_cancel_releases_unlinked_local_slot_lock_immediately(self):
+        self.apply()
+        slot = self.b.query()[0]
+        with self.b._db() as db:
+            self.b._journal_attempt(db, slot, "attempt-in-app-cancel")
+            self.b._confirm_attempt(db, slot, {"status": 1, "data": {}})
+        self.assertEqual(self.b.locked_times(slot.date), {slot.time: "success"})
+        self.api.client.base_url = "https://example.invalid"
+        self.api.client.post.reset_mock()
+        self.api.client.post.return_value.json.return_value = {"status": 1}
+        def details(status):
+            return {"status": 1, "data": dict(order_id="123", order_num="private-number", price="免费", audit_status=1,
+                details=[dict(details_id="1", date=self.day, interval_time=self.tm, area_name="1号场地", price="0.00", status=status)])}
+        self.api.order_details.side_effect = [details(1), details(1), details(3)]
+        self.desk.cancel_order(self.desk.token(self.row), Mock(return_value=True))
+        self.assertEqual(self.api.client.post.call_count, 1)
+        self.assertEqual(self.b.locked_times(slot.date), {})
+        self.assertEqual(self.app.slot_locks, {})
+
     def test_no_success_or_unlock_on_unconfirmed_cancellation(self):
         with patch("sports_desk.read_cancel_target"), patch("sports_desk.cancel",side_effect=OSError()):
             self.desk.cancel_order(self.desk.token(self.row),Mock(return_value=True))

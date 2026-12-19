@@ -594,6 +594,59 @@ class Booking:
             logger.info('测试订单防重已清理 date=%s time=%s',entry['date'],entry['time'])
             return True
 
+    def release_cancelled_slot(self, row, target):
+        """Release one confirmed local success lock right after verified in-app cancellation."""
+        from xdty_booking.api.endpoints import cancelled_order_cache
+        oid = str(getattr(target, 'order_id', '') or '')
+        day = str(getattr(target, 'date', '') or '')
+        tm = str(getattr(target, 'time', '') or '')
+        area_name = str(getattr(target, 'area_name', '') or '')
+        if not (oid and day and tm):
+            return False
+        parts = set((getattr(row, 'venue', '') or '').split(' / '))
+        with self._lock:
+            with self._db() as db:
+                self._attempt_schema(db)
+                has_names = bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='order_attempt_names'").fetchone())
+                candidates = list(db.execute(
+                    "SELECT stadium,venue,area_id,order_id FROM order_slots "
+                    "WHERE account=? AND day=? AND slot_time=? AND state='success'",
+                    (self.account, day, tm)))
+                matched = []
+                for stadium, venue, area, existing_oid in candidates:
+                    if existing_oid == oid:
+                        matched.append((stadium, venue, area, existing_oid))
+                    elif not existing_oid and has_names and area_name:
+                        attempt = db.execute(
+                            "SELECT a.attempt_id, n.venue, n.area_name "
+                            "FROM order_attempts a JOIN order_attempt_names n ON n.attempt_id=a.attempt_id "
+                            "WHERE a.account=? AND a.day=? AND a.stadium=? AND a.venue=? AND a.slot_time=?",
+                            (self.account, day, stadium, venue, tm)).fetchone()
+                        if attempt and attempt[1] and attempt[1] in parts and attempt[2] == area_name:
+                            matched.append((stadium, venue, area, existing_oid))
+            if len(matched) != 1:
+                return False
+            stadium, venue, area, existing_oid = matched[0]
+            with cancelled_order_cache(self._cache_account, stadium, venue) as cache, self._db() as db:
+                if not cache.stage(day, tm, area, oid):
+                    return False
+                db.execute(
+                    "DELETE FROM order_slots WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=? AND state='success' AND COALESCE(order_id,'')=?",
+                    (self.account, day, stadium, venue, tm, existing_oid or ''))
+                self._attempt_schema(db)
+                db.execute(
+                    "UPDATE order_attempts SET order_id=? WHERE account=? AND day=? AND stadium=? AND venue=? AND slot_time=? AND COALESCE(order_id,'')=''",
+                    (oid, self.account, day, stadium, venue, tm))
+                self._unattributed_schema(db)
+                db.execute(
+                    "DELETE FROM order_unattributed WHERE account=? AND day=? AND slot_time=? AND order_id=?",
+                    (self.account, day, tm, oid))
+                db.execute(
+                    "INSERT INTO order_events(account,day,old_state,new_state,reason) VALUES (?,?,?,?,?)",
+                    (self.account, day, 'success', None, '应用内确认取消并清理防重'))
+            logger.info('应用内取消防重已清理 date=%s time=%s', day, tm)
+            return True
+
     def reconcile_monitor(self, progress=None, target_days=None, *, scope_current_sport=False, recent_order_limit=None):
         """Check all pages, expanding history only for locks relevant to target_days."""
         from orders import fetch_orders

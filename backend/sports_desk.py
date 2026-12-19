@@ -424,7 +424,13 @@ class SportsDesk:
                 target=read_cancel_target(client.api,row)
                 if a.client is not client or a._closing:
                     raise CatalogError("账号已变更，未提交取消")
-                return cancel(client.api,target)
+                ok = cancel(client.api,target)
+                if ok and hasattr(client, "release_cancelled_slot"):
+                    try:
+                        client.release_cancelled_slot(row, target)
+                    except Exception:
+                        logger.exception("应用内取消已确认，本地防重释放异常")
+                return ok
         def done(ok,error):
             self.cancelling = a.submitting = False
             if a.client is not client:
@@ -439,6 +445,8 @@ class SportsDesk:
                 orders.render()
                 a.completed_dates.discard(row.date)
                 a.slot_locks.get(row.date,{}).pop(row.time,None)
+                if hasattr(a, "_sync_slot_locks"):
+                    a._sync_slot_locks()
                 if same_court:
                     f = a.features
                     fallback = dict(times=sorted(a.selection.times),priority=a.selection.priority)
