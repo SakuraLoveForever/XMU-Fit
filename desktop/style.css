@@ -620,15 +620,14 @@ main.locked-main {
   gap: 12px;
 }
 
-/* Venue Strip (auto-wraps cleanly so full venue name stays readable) */
+/* Venue Strip: full-width title row + preset switcher row below */
 .venue-strip {
   border-radius: 16px;
   padding: 10px 14px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   flex-shrink: 0;
 }
 .hero {
@@ -636,7 +635,7 @@ main.locked-main {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 260px;
+  width: 100%;
 }
 .eyebrow {
   padding: 2px 8px;
@@ -657,13 +656,13 @@ main.locked-main {
   font-size: 15.5px;
   font-weight: 600;
   color: #ffffff;
+  flex-shrink: 0;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .hero p {
   font-size: 11.5px;
   color: #a6b0c8;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1386,8 +1385,7 @@ main.locked-main {
   main.locked-main:not(:has(.structured-logs)) .content { overflow: visible; flex: 1 0 auto; padding-bottom: 20px; }
   .shell-body > aside button, .v-slot { flex-shrink: 0; }
   .lobby-cockpit { flex: 1 0 auto; min-height: 540px; }
-  .venue-strip, .toolbar, .dayhead, .sports-body, .drawer-foot { flex-wrap: wrap; }
-  .venue-strip .hero { flex-basis: 160px; }
+  .toolbar, .dayhead, .sports-body, .drawer-foot { flex-wrap: wrap; }
   .sports-picker.sports-compact, .sports-body { max-width: 100%; }
   .sports-body .sports-presets { max-width: 100%; overflow-x: auto; }
   .priority-preview { max-height: 210px; }
