@@ -14,7 +14,7 @@ struct Link { tx:mpsc::Sender<Job>, verify:bool }
 async fn snapshot(window: WebviewWindow, name: &str) -> Reply {
     use std::ffi::{c_char, c_void, CString};
     extern "C" { fn fitness_snapshot(view: *mut c_void, path: *const c_char); }
-    if !matches!(name, "home" | "plan" | "orders" | "stats" | "logs" |
+    if !matches!(name, "home" | "plan" | "queue" | "orders" | "stats" | "logs" |
         "policy" | "notifications" | "reminders" | "account") {
         return Err("Invalid snapshot name".into());
     }

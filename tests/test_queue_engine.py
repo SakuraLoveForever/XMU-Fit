@@ -143,6 +143,7 @@ class QueueTests(unittest.TestCase):
         task = self.engine.tick(NOW + timedelta(minutes=5))
         self.assertTrue(task["fallback"])
         self.assertEqual(task["deadline"], (NOW + timedelta(minutes=10)).isoformat())
+        self.assertIn("无余量", self.rows()[0]["message"])
         self.engine.finish("retry", "无余量")
         self.command("stop")
         self.command("start")

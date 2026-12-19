@@ -72,6 +72,30 @@ class LegacyHistoryTests(unittest.TestCase):
         self.assertEqual(self.booking.api.order_details.call_count, 44)
         self.assertEqual(result.unlocked, ('2026-12-18',))
 
+    def test_target_days_ignores_unrelated_cancelled_locks_and_fast_fails_incomplete_full_scan(self):
+        with self.booking._db() as db:
+            db.execute('INSERT INTO order_slots VALUES (?,?,?,?,?,?,?,?)',
+                       (self.booking.account, '2026-12-18', '16', '14',
+                        '19:30-21:00', '67', 'success', 'legacy'))
+        self.install_api()
+        # Booking 2026-12-20 must not expand all 44 historical orders for a cancelled 2026-12-18 lock.
+        result = self.booking.reconcile_monitor(target_days=('2026-12-20',))
+        self.assertTrue(result.snapshot.history_omitted)
+        self.booking.api.order_details.assert_called_once_with('current', '')
+        self.assertEqual(result.unlocked, ())
+        # When the target day itself needs a full scan, stop immediately on the first detail failure.
+        self.install_api()
+        self.booking.api.order_details.side_effect = TimeoutError()
+        with self.assertRaises(RetryLater):
+            self.booking.reconcile_monitor(target_days=('2026-12-18',))
+        self.assertEqual(self.booking.api.order_details.call_count, 1)
+        # Once network recovers, targeting 2026-12-18 still unlocks safely with full live evidence.
+        self.install_api()
+        result = self.booking.reconcile_monitor(target_days=('2026-12-18',))
+        self.assertFalse(result.snapshot.history_omitted)
+        self.assertEqual(self.booking.api.order_details.call_count, 44)
+        self.assertEqual(result.unlocked, ('2026-12-18',))
+
 
 if __name__ == '__main__':
     unittest.main()

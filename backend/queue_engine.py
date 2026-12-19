@@ -230,7 +230,9 @@ class QueueEngine:
                 deadline = min(start + timedelta(minutes=min(5, task.get("minutes", 5))), midnight)
                 if now >= deadline:
                     attempted = tid in records
-                    records[tid] = dict(status="failed", message="已错过执行时间")
+                    last_message = records[tid].get("message", "") if attempted else ""
+                    records[tid] = dict(status="failed",
+                                        message=(f"执行窗口已结束（{last_message}）" if attempted and last_message else "已错过执行时间"))
                     if attempted:
                         records[tid]["failed_at"] = deadline.isoformat()
                 elif (tid, key) not in self._next or now >= self._next[tid, key]:
@@ -238,6 +240,32 @@ class QueueEngine:
         if candidates:
             _, _, key, task, deadline = min(candidates)
             return dict(task, date=key, deadline=deadline.isoformat())
+
+    def next_start(self, now):
+        """Return (start_datetime, entry_date_str) for the earliest upcoming enabled primary task."""
+        data = self._sync()
+        if not self.running or self.paused or self.active:
+            return None
+        today = now.date()
+        results = data["results"]
+        upcoming = []
+        for task in data["tasks"]:
+            if not task["enabled"] or task["fallback"]:
+                continue
+            dates = ([today, today + timedelta(days=1)] if task["mode"] == "weekly"
+                     else [_date(task["date"])])
+            for day in dates:
+                if day < today or day > today + timedelta(days=1) or not _matches(task, day):
+                    continue
+                key = day.isoformat()
+                if task["id"] in results.get(key, {}) and results[key][task["id"]].get("status") != "retry":
+                    continue
+                start = datetime.combine(day, _clock(task["time"]), tzinfo=now.tzinfo)
+                if task["advance"]:
+                    start -= timedelta(days=1)
+                if start > now:
+                    upcoming.append((start, key))
+        return min(upcoming) if upcoming else None
 
     def tick(self, now):
         data = self._sync()

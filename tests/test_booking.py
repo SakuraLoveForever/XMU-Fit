@@ -161,10 +161,14 @@ class BookingTests(unittest.TestCase):
         self.assertNotIsInstance(raised.exception, RetryLater)
 
     def test_capacity_race_in_precheck_waits_without_submitting(self):
-        for text in ["已满", "满员", "请求频繁"]:
+        for text in ["已满", "满员", "请求频繁", "该场次已被预约", "已被占用", "余量不足", "系统繁忙"]:
             self.b.api.choose_verify.return_value = {"status": 0, "info": text}
             with self.assertRaises(RetryLater):
                 self.b.prepare(self.slot)
+        self.b.api.choose_verify.return_value = {"status": 0, "info": "每个账号每天最多只能预约1个时段(2026-12-19)"}
+        with self.assertRaises(SafeError) as raised:
+            self.b.prepare(self.slot)
+        self.assertNotIsInstance(raised.exception, RetryLater)
         self.b.api.get_captcha.assert_not_called()
         self.b.api.add_order.assert_not_called()
 

@@ -216,7 +216,8 @@ class XdtyApi:
             logger.info(f"getInterval 提示参数错误，自动调用 getStadiumDetails({stadium_id}) 激活服务端会话上下文并重试...")
             try:
                 details = self.get_stadium_details(stadium_id)
-                ur = details.get("data", {}).get("user_range") if isinstance(details, dict) else None
+                data = details.get("data") if isinstance(details, dict) else None
+                ur = data.get("user_range") if isinstance(data, dict) else None
                 actual_user_range = ur if ur else user_range
                 retry_resp = self.client.post(
                     "public/index.php/stadium/interval/getInterval",

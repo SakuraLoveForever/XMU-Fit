@@ -138,6 +138,11 @@ def windows():
             if previous:
                 previous.rename(dest)
             raise
+        if previous and previous.exists():
+            shutil.rmtree(previous, ignore_errors=True)
+        for old in packages.glob("XMU-Fit-v*-Windows-x64.*"):
+            if old.name not in (package.name, checksum.name):
+                old.unlink()
         package.replace(packages / package.name)
         checksum.replace(packages / checksum.name)
         print(dest / "Fitness.exe", packages / package.name, digest)

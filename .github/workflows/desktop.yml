@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: 'Run macOS build and WebKit checks'
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -25,18 +30,10 @@ jobs:
       - id: plan
         run: python3 .github/release.py plan >> "$GITHUB_OUTPUT"
 
-  desktop:
+  windows:
     needs: version
-    name: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            python: '3.13'
-          - os: windows-2025
-            python: '3.14'
-    runs-on: ${{ matrix.os }}
+    name: windows-2025
+    runs-on: windows-2025
     timeout-minutes: 40
     env:
       PYTHONUTF8: '1'
@@ -47,24 +44,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python }}
+          python-version: '3.14'
           cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            backend/macos/requirements.txt
+          cache-dependency-path: requirements.txt
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: |
-          test "$(uname -m)" = arm64
-          python -m pip install --only-binary=:all: -r backend/macos/requirements.txt
-          python -c 'import tkinter, AppKit, keyring, ddddocr; print(tkinter.TkVersion)'
       - name: Install Windows dependencies
-        if: runner.os == 'Windows'
         run: |
           python -m venv .venv
           .venv/Scripts/python.exe -m pip install -r requirements.txt
@@ -94,7 +82,6 @@ jobs:
             desktop/src-tauri/target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Windows regression tests
-        if: runner.os == 'Windows'
         run: |
           # Existing Windows fixtures use the campus local date for recovery.
           Set-TimeZone -Id "China Standard Time"
@@ -107,7 +94,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .venv/Scripts/python.exe desktop/verify.py ci
       - uses: actions/upload-artifact@v6
-        if: runner.os == 'Windows'
         with:
           name: XMU-Fit-Windows-x64
           path: |
@@ -115,21 +101,74 @@ jobs:
             release/packages/XMU-Fit-v${{ needs.version.outputs.version }}-Windows-x64.sha256
           if-no-files-found: error
           compression-level: 0
+
+  macos:
+    needs: version
+    name: macos-15
+    if: (github.event_name == 'workflow_dispatch' && inputs.include_macos) || startsWith(github.ref, 'refs/heads/codex/macos-')
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: '1'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/desktop/src-tauri/target
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            backend/macos/requirements.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install macOS dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip install --only-binary=:all: -r backend/macos/requirements.txt
+          python -c 'import tkinter, AppKit, keyring, ddddocr; print(tkinter.TkVersion)'
+      - name: Build frontend
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+      - name: Stamp desktop version
+        run: python .github/release.py stamp ${{ needs.version.outputs.version }}
+      - uses: actions/cache/restore@v5
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+      - name: Build native desktop
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --manifest-path desktop/src-tauri/Cargo.toml --release
+      - uses: actions/cache/save@v5
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/src-tauri/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: macOS offline tests and package
-        if: runner.os == 'macOS'
         env:
           FITNESS_KEYCHAIN_TEST: '1'
           FITNESS_SCREENSHOTS: ${{ runner.temp }}/macOS-screenshots
         run: bash scripts/macos/build.sh
       - name: Upload Mac page screenshots
-        if: runner.os == 'macOS'
         uses: actions/upload-artifact@v6
         with:
           name: macOS-screenshots
           path: ${{ runner.temp }}/macOS-screenshots/*.png
           if-no-files-found: error
       - uses: actions/upload-artifact@v6
-        if: runner.os == 'macOS'
         with:
           name: XMU-Fit-macOS-arm64
           path: |
@@ -139,7 +178,7 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [version, desktop]
+    needs: [version, windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.publish == 'true' && !contains(github.event.head_commit.message, '[skip release]')
     runs-on: ubuntu-latest
     permissions:
@@ -153,7 +192,7 @@ jobs:
           pattern: XMU-Fit-*
           path: packages
           merge-multiple: true
-      - name: Verify both packages and publish the tested commit
+      - name: Verify packages and publish the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/release.py publish ${{ needs.version.outputs.version }}

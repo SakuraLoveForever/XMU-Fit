@@ -89,7 +89,7 @@ class QueueRunnerTests(unittest.TestCase):
 
     def test_incomplete_official_snapshot_and_expired_session(self):
         self.orders.return_value = OrderSnapshot((), False, 1)
-        self.attempt("failed")
+        self.attempt("retry")
         self.identity.return_value = Mock(state="invalid", label="登录无效")
         self.attempt("failed")
         self.api.get_intervals.assert_not_called()
@@ -107,7 +107,7 @@ class QueueRunnerTests(unittest.TestCase):
         group = self.api.get_intervals.return_value.time_slot_list[0]
         group.slots[1].price = 0
         self.api.add_order.side_effect = [{"status": 0, "info": "已满"}, {"status": 1}]
-        self.attempt("failed")
+        self.attempt("retry")
         self.attempt("success")
         self.assertEqual([c.kwargs["area_id"] for c in self.api.add_order.call_args_list], ["23", "24"])
 
@@ -118,7 +118,7 @@ class QueueRunnerTests(unittest.TestCase):
         early = replace(groups[0], time_range="09:00-10:00")
         groups.append(early)
         self.task["date"] = "2099-01-02"
-        self.attempt("failed")
+        self.attempt("retry")
         self.task["date"] = self.day
         self.attempt("success")
         self.assertEqual(self.api.add_order.call_args.kwargs["interval_time"], early.time_range)
@@ -177,3 +177,17 @@ class QueueRunnerTests(unittest.TestCase):
         callback(result, error)
         self.assertFalse(self.runner.busy)
         self.assertEqual(done.call_args.args[0], "success")
+
+    def test_validation_targets_task_day_and_supports_skip_validate(self):
+        events = []
+        done = Mock()
+        with patch.object(self.app.features, "validate_client", wraps=self.app.features.validate_client) as validate:
+            self.runner.attempt(self.task, done, on_validated=lambda *args: events.append(args))
+            self.assertEqual(validate.call_args.kwargs["target_days"], (self.day,))
+            self.assertEqual(events, [(self.b, self.day, True)])
+            done.reset_mock()
+            validate.reset_mock()
+            self.runner.attempt(self.task, done, skip_validate=True, on_validated=lambda *args: events.append(args))
+            validate.assert_not_called()
+            self.assertEqual(done.call_args.args[0], "success")
+            self.assertIn("已有官方预约", done.call_args.args[1])

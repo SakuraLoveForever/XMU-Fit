@@ -184,7 +184,7 @@ class Booking:
                 result = self.api.get_intervals(self.VENUE, self.STADIUM, int(court["category_id"]), court["user_range"])
             business_result("场次查询业务结果", result)
             if result.status != 1:
-                if any(word in str(result.info) for word in ("未开放", "暂不开放", "维护", "频繁")):
+                if any(word in str(result.info) for word in ("未开放", "暂不开放", "维护", "频繁", "繁忙", "稍后")):
                     raise RetryLater("场馆系统尚未开放或暂时受限")
                 raise SafeError("场次查询失败，请检查学校账号是否过期或系统是否开放")
             if str(result.venue_id) != court["venue_id"]:
@@ -429,7 +429,7 @@ class Booking:
                 business_result("预约预校验完成", result)
                 if not isinstance(result, dict) or result.get("status") != 1:
                     info = str(result.get("info", "")) if isinstance(result, dict) else ""
-                    if any(word in info for word in ("已满", "满员", "超额", "频繁", "未开放", "暂不开放", "维护")):
+                    if any(word in info for word in ("已满", "满员", "超额", "频繁", "未开放", "暂不开放", "维护", "被预约", "被占用", "余量不足", "名额不足", "繁忙", "稍后")):
                         raise RetryLater("场次已满、尚未开放或暂时受限")
                     raise SafeError("学校预约预校验未通过，请在官方小程序核对预约资格和场次")
                 image = self.api.get_captcha()
@@ -506,7 +506,7 @@ class Booking:
                 info = str(result.get("info", ""))
                 if "验证码" in info:
                     raise CaptchaRejected("学校未接受本次验证码，正在重新识别")
-                if any(word in info for word in ("已满", "满员", "超额", "频繁")):
+                if any(word in info for word in ("已满", "满员", "超额", "频繁", "被预约", "被占用", "余量不足", "名额不足", "繁忙", "稍后")):
                     raise RetryLater("场次已满或请求受限")
                 raise SafeError("学校拒绝了本次预约，请核对预约资格或重新登录")
             object.__setattr__(slot, "_confirmed", True)
@@ -594,25 +594,41 @@ class Booking:
             logger.info('测试订单防重已清理 date=%s time=%s',entry['date'],entry['time'])
             return True
 
-    def reconcile_monitor(self, progress=None):
-        """Check all pages, expanding the entire history for potential unlocks."""
+    def reconcile_monitor(self, progress=None, target_days=None):
+        """Check all pages, expanding history only for locks relevant to target_days."""
         from orders import fetch_orders
+        days = None if target_days is None else tuple(sorted({str(day) for day in target_days if day}))
         with self._lock:
             with self._db() as db:
-                # A resolved legacy entry remains as migration evidence. It no
-                # longer owns a lock in multi-slot mode. Including its cancelled
-                # identifier here would expand every poll to the entire history.
-                legacy_filter = (" AND NOT EXISTS (SELECT 1 FROM order_legacy_resolved r "
-                                 "WHERE r.account=o.account AND r.day=o.day "
-                                 "AND r.slot_time=m.slot_time AND r.area_id=m.area_id "
-                                 "AND COALESCE(r.order_id,'')=COALESCE(m.order_id,''))") if self.multi else ""
-                locked_ids = {row[0] for row in db.execute(
-                    "SELECT m.order_id FROM order_meta m JOIN orders o USING(account,day) "
-                    "WHERE o.account=? AND m.order_id<>''" + legacy_filter, (self.account,))}
-                if self.multi:
-                    locked_ids.update(row[0] for row in db.execute("SELECT order_id FROM order_slots WHERE account=? AND order_id<>''", (self.account,)))
-                    self._unattributed_schema(db)
-                    locked_ids.update(row[0] for row in db.execute("SELECT order_id FROM order_unattributed WHERE account=? AND order_id<>''", (self.account,)))
+                if days is not None and not days:
+                    locked_ids = set()
+                else:
+                    day_clause = ""
+                    day_params = ()
+                    if days is not None:
+                        placeholders = ",".join("?" for _ in days)
+                        day_clause = f" AND day IN ({placeholders})"
+                        day_params = days
+                    # A resolved legacy entry remains as migration evidence. It no
+                    # longer owns a lock in multi-slot mode. Including its cancelled
+                    # identifier here would expand every poll to the entire history.
+                    legacy_filter = (" AND NOT EXISTS (SELECT 1 FROM order_legacy_resolved r "
+                                     "WHERE r.account=o.account AND r.day=o.day "
+                                     "AND r.slot_time=m.slot_time AND r.area_id=m.area_id "
+                                     "AND COALESCE(r.order_id,'')=COALESCE(m.order_id,''))") if self.multi else ""
+                    legacy_day = day_clause.replace(" day ", " o.day ") if day_clause else ""
+                    locked_ids = {row[0] for row in db.execute(
+                        "SELECT m.order_id FROM order_meta m JOIN orders o USING(account,day) "
+                        "WHERE o.account=? AND m.order_id<>''" + legacy_day + legacy_filter,
+                        (self.account, *day_params))}
+                    if self.multi:
+                        locked_ids.update(row[0] for row in db.execute(
+                            "SELECT order_id FROM order_slots WHERE account=? AND order_id<>''" + day_clause,
+                            (self.account, *day_params)))
+                        self._unattributed_schema(db)
+                        locked_ids.update(row[0] for row in db.execute(
+                            "SELECT order_id FROM order_unattributed WHERE account=? AND order_id<>''" + day_clause,
+                            (self.account, *day_params)))
             snapshot = fetch_orders(self.api, monitor_ids=locked_ids, progress=progress)
             if progress:
                 progress("正在核对本地预约记录…")

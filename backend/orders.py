@@ -268,7 +268,10 @@ def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_o
         # List status is official, while this projection never permits unlocks.
         on_records(tuple(_record(raw, {}) for raw in selected))
     records = []
+    fail_fast = monitor_ids is not None and not on_records
     for index, raw in enumerate(selected, 1):
+        if fail_fast and not complete:
+            break
         if progress:
             progress(f"正在核对订单详情 · {index}/{len(selected)}")
         key = (_history_key(api, raw) if use_history_cache and monitor_ids is None

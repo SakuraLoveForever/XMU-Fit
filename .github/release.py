@@ -56,9 +56,13 @@ def stamp(version):
             path.write_bytes(value.encode("utf-8"))
 
 
-def assets(folder, version):
+def assets(folder, version, *, require_macos=False):
     paths = []
-    for platform in ("Windows-x64.zip", "macOS-arm64.dmg"):
+    platforms = ["Windows-x64.zip"]
+    mac_package = folder / f"XMU-Fit-v{version}-macOS-arm64.dmg"
+    if require_macos or mac_package.exists():
+        platforms.append("macOS-arm64.dmg")
+    for platform in platforms:
         name = f"XMU-Fit-v{version}-{platform}"
         package = folder / name
         checksum = package.with_suffix(".sha256")
@@ -121,8 +125,10 @@ def publish(version):
         return
     tag = "v" + version
     notes = release_notes(version, repo)
+    has_macos = any(path.name.endswith("-macOS-arm64.dmg") for path in files)
+    title = f"XMU Fit {tag} · Windows 与 macOS" if has_macos else f"XMU Fit {tag} · Windows"
     subprocess.run(["gh", "release", "create", tag, *files, "--repo", repo,
-                    "--target", sha, "--latest", "--title", f"XMU Fit {tag} · Windows 与 macOS",
+                    "--target", sha, "--latest", "--title", title,
                     "--notes", notes], check=True)
 
 

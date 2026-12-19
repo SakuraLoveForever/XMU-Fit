@@ -125,6 +125,11 @@ class Bridge:
         self.app.runtime = self.runtime
         self.f.sync_runtime()
         self.f.prepare_channels()
+        if not offline and self.runtime.settings['startup'] and os.environ.get('FITNESS_DESKTOP_EXE'):
+            try:
+                self.runtime.native.startup(True, '')
+            except Exception:
+                pass
         if self.runtime.settings['minimized'] and self.runtime.enable_tray():
             self.visible = False
         if offline:

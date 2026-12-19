@@ -153,6 +153,12 @@ class ReleaseNotesTests(unittest.TestCase):
         expected[-2].write_bytes(b"corrupt")
         with self.assertRaises(ValueError):
             release.assets(folder, "1.1.2")
+        # Windows-only releases succeed when macOS artifact is absent.
+        expected[-2].unlink()
+        expected[-1].unlink()
+        self.assertEqual(release.assets(folder, "1.1.2"), expected[:2])
+        with self.assertRaises(FileNotFoundError):
+            release.assets(folder, "1.1.2", require_macos=True)
 
     def test_notes_preview_uses_no_packages_or_network(self):
         result = subprocess.run([sys.executable, str(ROOT / ".github" / "release.py"), "notes", "1.1.2"],

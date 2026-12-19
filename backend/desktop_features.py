@@ -122,6 +122,9 @@ class DesktopFeatures:
             return "自动预约监控中"
         if app.submitting:
             return "预约或取消操作处理中"
+        tasks = getattr(app, "booking_queue", None)
+        if tasks and tasks.occupied:
+            return "多任务队列预约中"
         if self.plan.enabled:
             upcoming = self.pending_plan()
             if upcoming:
@@ -227,7 +230,7 @@ class DesktopFeatures:
             return True
         return False
 
-    def validate_client(self, client, progress=None):
+    def validate_client(self, client, progress=None, target_days=None):
         if progress:progress("正在验证学校登录…")
         from identity import IdentityManager
         from types import SimpleNamespace
@@ -250,7 +253,10 @@ class DesktopFeatures:
         try:
             if hasattr(self.app, 'test_cancellations'):
                 self.app.test_cancellations.restore_order_links(client)
-            reconciliation=client.reconcile_monitor(progress)
+            if target_days is None and getattr(self.app, 'monitoring', False) and getattr(self.app, 'target_dates', None):
+                target_days = tuple(self.app.target_dates)
+            reconciliation=(client.reconcile_monitor(progress, target_days=target_days)
+                            if target_days is not None else client.reconcile_monitor(progress))
             if not reconciliation.snapshot.complete:
                 from booking import RetryLater
                 raise RetryLater("官方记录分页不完整，等待核对后继续")
@@ -738,7 +744,7 @@ class DesktopFeatures:
                     self.plan_status.set("登录预检通过" if not error else "登录预检未通过，请及时重新认证")
                     self._plan_validation = ((client, generation, scope, key, self.current_time(), time.monotonic())
                                              if not error else None)
-                if not app.work(lambda:self.validate_client(client),checked):
+                if not app.work(lambda:self.validate_client(client, target_days=(upcoming[1],)),checked):
                     self.preflight_done.discard(key)
                 self.timer=app.after(1000,self.tick)
                 return

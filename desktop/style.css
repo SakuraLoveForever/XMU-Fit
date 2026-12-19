@@ -879,7 +879,7 @@ main.locked-main {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 10px;
+  gap: 7px;
   padding: 1px 0;
   border: 0;
   background: transparent;
@@ -915,7 +915,7 @@ main.locked-main {
   font-weight: 600;
 }
 .plasma-track {
-  width: 36px;
+  width: 30px;
   height: 6px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
@@ -1232,8 +1232,9 @@ main.locked-main {
   font-size: 11.5px;
 }
 .priority-chip b {
-  width: 17px;
+  min-width: 17px;
   height: 17px;
+  padding: 0 4px;
   border-radius: 6px;
   background: rgba(139, 92, 246, 0.25);
   color: #d6c8ff;

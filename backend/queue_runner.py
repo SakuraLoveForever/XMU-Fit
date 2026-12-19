@@ -25,19 +25,20 @@ class QueueRunner:
         if self.busy:
             self._cancel.set()
 
-    def attempt(self, task, done):
+    def attempt(self, task, done, *, skip_validate=False, on_validated=None):
         if self.busy:
             raise RuntimeError("正在执行其他预约任务")
         app = self.app
         owner = app.client
         test_minutes = app.test_minutes if app.test_mode else None
         test_token = None
+        validated = False
         task = deepcopy(task)
         event = Event()
         self._cancel = event
 
         def perform():
-            nonlocal test_token
+            nonlocal test_token, validated
             # Share authentication, HTTP lock and durable ledger. use_court clears
             # rotation in place, so detach that mutable field before calling it.
             client = copy(owner)
@@ -63,7 +64,9 @@ class QueueRunner:
                     raise Cancelled("本次任务已停止或到期")
 
             check()
-            app.features.validate_client(client, progress=check)
+            if not skip_validate:
+                app.features.validate_client(client, progress=check, target_days=(day,))
+                validated = True
             check()
             legacy = client.day_state(day)
             sport = client.sport_locks(day)
@@ -82,7 +85,7 @@ class QueueRunner:
             policy = app.features.policy
             slot = policy.choose(slots, day, times - locked.keys(), task["priority"], use_order=False)
             if slot is None:
-                return "failed", "目标时段无可用名额"
+                return "retry", "目标时段暂无可用名额，等待重试"
 
             solver = app.prepare_solver()
             check()
@@ -104,20 +107,38 @@ class QueueRunner:
                 raise
             return slot
 
+        def report(status, message, *, keep_validation=False):
+            if callable(on_validated):
+                if keep_validation and validated:
+                    on_validated(owner, task["date"], True)
+                elif not keep_validation:
+                    on_validated(owner, task["date"], False)
+            title = task.get("title", "")
+            if status == "success":
+                logger.info("队列任务完成 title=%s date=%s result=%s", title, task["date"], message)
+            elif status == "retry":
+                logger.info("队列任务等待重试 title=%s date=%s reason=%s", title, task["date"], message)
+            else:
+                logger.warning("队列任务结束 status=%s title=%s date=%s reason=%s", status, title, task["date"], message)
+            done(status, message)
+
         def finish(result, error):
             self._cancel = None
             if isinstance(error, Cancelled):
-                done("retry", "本次任务已停止或到期")
+                report("retry", "本次任务已停止或到期")
             elif isinstance(error, RetryLater):
-                done("failed", "核对或预约未成功")
+                reason = str(error) or "核对或预约未成功，等待重试"
+                transient_network = (getattr(error, "network_failure", False)
+                                     or any(word in reason for word in ("网络", "官方", "分页", "详情")))
+                report("retry", reason, keep_validation=not transient_network)
             elif error is not None:
-                done("failed", str(error) if isinstance(error, SafeError) else "任务执行失败，请核对登录和预约记录")
+                report("failed", str(error) if isinstance(error, SafeError) else "任务执行失败，请核对登录和预约记录")
             elif isinstance(result, tuple):
-                done(*result)
+                report(*result, keep_validation=result[0] != "unknown")
             else:
                 if test_minutes is not None:
                     if not app.register_test_success(owner, result, test_minutes, test_token):
-                        done("unknown", "预约已成功，自动取消登记失败，请立即核对并手动取消")
+                        report("unknown", "预约已成功，自动取消登记失败，请立即核对并手动取消")
                         return
                 try:
                     app.features.notify_success(result, account=owner.account)
@@ -125,7 +146,7 @@ class QueueRunner:
                         app.features.orders.add_receipt(result, owner.account)
                 except Exception:
                     logger.exception("多任务预约已成功，通知或回执未更新")
-                done("success", f"预约成功 · {result.time} {result.area_name}")
+                report("success", f"预约成功 · {result.time} {result.area_name}", keep_validation=True)
 
         try:
             accepted = app.work(perform, finish)
