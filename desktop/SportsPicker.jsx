@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { MapPin, Plus, Check, RefreshCw, ArrowRight, X, SlidersHorizontal } from "lucide-react";
+import LiveText from "./LiveText";
 import "./sports.css";
 
 const text = (value) => String(value ?? "");
@@ -340,7 +341,7 @@ export default function SportsPicker({ s, send, compact = false }) {
                       {switching ? (
                         <>
                           {renderDirectory(true)}
-                          <button disabled={disabled} onClick={() => request("catalog_home")}>{loading ? "读取中…" : "刷新目录"}</button>
+                          <button disabled={disabled} onClick={() => request("catalog_home")}><LiveText text={loading ? "读取中…" : "刷新目录"} /></button>
                           {catalog.error && <p className="sports-error" role="alert">{catalog.error}</p>}
                         </>
                       ) : originalMode && (
@@ -365,7 +366,7 @@ export default function SportsPicker({ s, send, compact = false }) {
                           </div>
                           {!switching && (
                             <div className="sports-help" role="status">
-                              {loading ? "正在读取场馆时段…" : catalog.error || (!available.length ? "场馆暂无免费时段。" : "")}
+                              <LiveText text={loading ? "正在读取场馆时段…" : catalog.error || (!available.length ? "场馆暂无免费时段。" : "")} />
                               <button type="button" disabled={disabled} onClick={refreshTimes}>刷新时段</button>
                             </div>
                           )}

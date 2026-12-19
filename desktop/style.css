@@ -1350,6 +1350,22 @@ main.locked-main {
 
 /* Animations */
 .spin { animation: spin 1.2s linear infinite; }
+.live-dots {
+  display: inline-flex;
+  width: 1.15em;
+  letter-spacing: 0.04em;
+  margin-left: 1px;
+  user-select: none;
+}
+.live-dots i {
+  font-style: normal;
+  animation: liveDot1 1.2s steps(1, end) infinite;
+}
+.live-dots i:nth-child(2) { animation-name: liveDot2; }
+.live-dots i:nth-child(3) { animation-name: liveDot3; }
+@keyframes liveDot1 { 0%, 100% { opacity: 1; } }
+@keyframes liveDot2 { 0%, 33.3% { opacity: 0; } 33.4%, 100% { opacity: 1; } }
+@keyframes liveDot3 { 0%, 66.6% { opacity: 0; } 66.7%, 100% { opacity: 1; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes orbitCW { to { transform: rotate(360deg); } }
 @keyframes orbitCCW { to { transform: rotate(-360deg); } }

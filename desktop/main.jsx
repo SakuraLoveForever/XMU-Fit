@@ -35,6 +35,8 @@ import {
 import "./style.css";
 import Strength from "./Strength";
 import Pages from "./Pages";
+import LiveText from "./LiveText";
+import BootSplash from "./BootSplash";
 import { verify } from "./verify";
 
 const nav = [
@@ -364,11 +366,15 @@ function Day({ s, send, day, other, confirmSlot, setConfirmSlot }) {
         })}
         {!slots.length && (
           <p className="no-data">
-            {s.busy
-              ? "正在查询场次…"
-              : s.has_session
-                ? "暂无场次，请刷新余量"
-                : "登录后查看场次余量"}
+            <LiveText
+              text={
+                s.busy
+                  ? "正在查询场次…"
+                  : s.has_session
+                    ? "暂无场次，请刷新余量"
+                    : "登录后查看场次余量"
+              }
+            />
           </p>
         )}
       </div>
@@ -585,7 +591,7 @@ function Lobby({ s, send, go, reduce, queueActive }) {
                   ? "明天优先 · "
                   : "今天优先 · "
                 : ""}
-            {s.test_status || (s.status && !/已更新|待启动/.test(s.status) ? s.status : "按住时段可拖拽连选")}
+            <LiveText text={s.test_status || (s.status && !/已更新|待启动/.test(s.status) ? s.status : "按住时段可拖拽连选")} />
           </span>
           {s.has_session && s.settings.notifications && !s.settings.hook_configured && (
             <button className="textlink" onClick={() => go("settings", "notifications")}>
@@ -757,6 +763,8 @@ function App() {
   const [reduce, motion] = useState(() => localStorage.getItem("reduce") === "1");
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [bootDone, setBootDone] = useState(false);
+  const [justRevealed, setJustRevealed] = useState(false);
   const reducedNow = reduce || !!s?.verifyReduce;
 
   useEffect(() => {
@@ -850,23 +858,6 @@ function App() {
     }
   }, [s]);
 
-  if (!s || fatal)
-    return (
-      <div className="loading">
-        {fatal ? (
-          browserMode ? fatal : "本机服务连接中断，请关闭窗口并重新启动。"
-        ) : (
-          <>
-            <LoaderCircle className="spin" />
-            正在连接本机预约服务…
-          </>
-        )}
-      </div>
-    );
-
-  const queueActive = s.queue?.running || s.queue?.paused || s.queue?.busy;
-  const controls = queueActive ? { ...s, busy: true } : s;
-  const activeEngine = s.monitoring || queueActive;
   const startDrag = (e) => {
     if (browserMode || e.button !== 0 || e.target.closest("button,input,select,a")) return;
     if (e.detail === 2) {
@@ -876,8 +867,41 @@ function App() {
     call("win_drag").catch(() => {});
   };
 
+  if (!s || fatal)
+    return (
+      <BootSplash
+        key="boot-wait"
+        ready={false}
+        fatal={fatal}
+        browserMode={browserMode}
+        reduce={reducedNow}
+        onDrag={startDrag}
+      />
+    );
+
+  const queueActive = s.queue?.running || s.queue?.paused || s.queue?.busy;
+  const controls = queueActive ? { ...s, busy: true } : s;
+  const activeEngine = s.monitoring || queueActive;
+  const showBoot = !bootDone && !s.verify;
+
   return (
-    <div className="shell v-shell" data-reduce={reducedNow}>
+    <>
+    {showBoot && (
+      <BootSplash
+        key={browserMode ? "boot-wait" : "boot-live"}
+        ready={true}
+        version={s.settings?.version}
+        fatal={false}
+        browserMode={browserMode}
+        reduce={reducedNow}
+        onDrag={startDrag}
+        onDone={() => {
+          setBootDone(true);
+          setJustRevealed(true);
+        }}
+      />
+    )}
+    <div className={"shell v-shell" + (justRevealed ? " is-boot-reveal" : "")} data-reduce={reducedNow}>
       {/* 42px Frameless Optical Glass Titlebar */}
       <header className="titlebar" onMouseDown={startDrag}>
         <div className="brand-inline">
@@ -1075,6 +1099,7 @@ function App() {
         </div>
       </div>
     </div>
+    </>
   );
 }
 createRoot(document.getElementById("root")).render(<App />);

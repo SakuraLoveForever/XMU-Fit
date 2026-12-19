@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import TestMode from "./TestMode";
+import LiveText from "./LiveText";
 import {
   RefreshCw,
   ChevronLeft,
@@ -474,7 +475,7 @@ function Orders({ s, run, busy }) {
           </div>
           <span className="orders-meta" role="status">
             {o.cancel_message ? `${o.cancel_message} · ` : ""}
-            共 {o.total ?? records.length} 条 · {o.status || (o.loading ? "正在同步官方预约…" : "尚未核对官方记录")}（不展示核销码）
+            共 {o.total ?? records.length} 条 · <LiveText text={o.status || (o.loading ? "正在同步官方预约…" : "尚未核对官方记录")} />（不展示核销码）
           </span>
         </div>
         <button className="btn-ghost" disabled={busy || s.cancelling} onClick={() => run("orders_refresh")}>
@@ -487,7 +488,7 @@ function Orders({ s, run, busy }) {
         {!records.length ? (
           <div className="v-glass empty-box">
             <Inbox size={28} />
-            <h3>{o.loading ? "正在同步官方预约…" : "当前没有可显示的预约"}</h3>
+            <h3><LiveText text={o.loading ? "正在同步官方预约…" : "当前没有可显示的预约"} /></h3>
             <p>{o.loading ? "有效预约将优先显示，可返回大厅继续操作。" : "刷新官方记录后，在这里查看训练安排与预约状态。"}</p>
           </div>
         ) : (
@@ -1163,7 +1164,7 @@ function Account({ s, settings, runtime, run, send, busy, browserMode }) {
               保存偏好
             </button>
           </div>
-          {settings.identity?.status && <p className="set-status">{settings.identity.status}</p>}
+          {settings.identity?.status && <p className="set-status"><LiveText text={settings.identity.status} /></p>}
         </div>
         <div className="set-btn-row">
           <button type="button" className="v-reactor" disabled={busy} onClick={() => run("login")}>
@@ -1216,7 +1217,7 @@ function Account({ s, settings, runtime, run, send, busy, browserMode }) {
           <div className="v-recess update-card">
             <div>
               <strong>软件版本 {settings.version || "v1.1.4"}</strong>
-              <small>{settings.update?.message || "默认支持 GitHub Release 自动在线更新，也可直接前往发布页手动下载"}</small>
+              <small><LiveText text={settings.update?.message || "默认支持 GitHub Release 自动在线更新，也可直接前往发布页手动下载"} /></small>
             </div>
             <div className="update-actions">
               {settings.update?.ready ? (
@@ -1229,7 +1230,7 @@ function Account({ s, settings, runtime, run, send, busy, browserMode }) {
                 </button>
               ) : (
                 <button type="button" className="btn-ghost" disabled={busy || settings.update?.checking} onClick={() => run("update_check")}>
-                  {settings.update?.checking ? "检查中…" : "在线检查更新"}
+                  <LiveText text={settings.update?.checking ? "检查中…" : "在线检查更新"} />
                 </button>
               )}
               <button type="button" className="btn-ghost" disabled={busy || s.offline} onClick={() => run("update_releases")}>
@@ -1287,7 +1288,7 @@ function Account({ s, settings, runtime, run, send, busy, browserMode }) {
                     </div>
                   );
                 }) : (
-                  <p className="diag-empty">{diag.running ? "正在探测 ids.xmu.edu.cn 与 xdty.xmu.edu.cn…" : "点击「开始探测」检测学校服务器连通性"}</p>
+                  <p className="diag-empty"><LiveText text={diag.running ? "正在探测 ids.xmu.edu.cn 与 xdty.xmu.edu.cn…" : "点击「开始探测」检测学校服务器连通性"} /></p>
                 )}
               </div>
             </div>
@@ -1421,7 +1422,7 @@ export default function Pages({ page, s = {}, send, browserMode }) {
       {(message || pending) && (
         <div className="v-toast" role="status" aria-live="polite">
           <i className="toast-dot" style={{ background: pending ? "#a980ff" : "#5df2b8" }} aria-hidden="true" />
-          <span>{pending ? "正在同步…" : message}</span>
+          <span><LiveText text={pending ? "正在同步…" : message} /></span>
         </div>
       )}
     </div>
