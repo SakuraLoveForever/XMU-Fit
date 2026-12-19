@@ -50,6 +50,7 @@ const nav = [
 const demoMode = import.meta.env.MODE === "demo";
 const browserMode = import.meta.env.MODE === "browser" || demoMode;
 const captureMode = demoMode && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("capture") === "1";
+const framedDemo = demoMode && !captureMode;
 async function call(action, extra = {}) {
   const payload = { ...extra, action };
   if (demoMode) {
@@ -770,6 +771,7 @@ function App() {
   const [reduce, motion] = useState(() => localStorage.getItem("reduce") === "1");
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [demoScale, setDemoScale] = useState(1);
   const reducedNow = reduce || !!s?.verifyReduce;
 
   useEffect(() => {
@@ -804,13 +806,26 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!framedDemo) return;
+    const fit = () => {
+      const sx = Math.max(0.25, (window.innerWidth - 32) / 1180);
+      const sy = Math.max(0.25, (window.innerHeight - 68) / 680);
+      setDemoScale(Math.min(1, sx, sy));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, []);
+
+  useEffect(() => {
     if (reducedNow) return;
     const onMove = (e) => {
       for (const el of document.querySelectorAll(".v-glass")) {
         const r = el.getBoundingClientRect();
         if (e.clientX >= r.left - 80 && e.clientX <= r.right + 80 && e.clientY >= r.top - 80 && e.clientY <= r.bottom + 80) {
-          el.style.setProperty("--gx", `${e.clientX - r.left}px`);
-          el.style.setProperty("--gy", `${e.clientY - r.top}px`);
+          const scale = el.offsetWidth ? r.width / el.offsetWidth : 1;
+          el.style.setProperty("--gx", `${(e.clientX - r.left) / scale}px`);
+          el.style.setProperty("--gy", `${(e.clientY - r.top) / scale}px`);
         }
       }
     };
@@ -906,7 +921,6 @@ function App() {
   const queueActive = s.queue?.running || s.queue?.paused || s.queue?.busy;
   const controls = queueActive ? { ...s, busy: true } : s;
   const activeEngine = s.monitoring || queueActive;
-  const framedDemo = demoMode && !captureMode;
 
   const shellNode = (
     <div ref={shellRef} className="shell v-shell" data-reduce={reducedNow}>
@@ -1121,8 +1135,10 @@ function App() {
   if (!framedDemo) return shellNode;
 
   return (
-    <div className="demo-stage">
-      <div className="demo-window">{shellNode}</div>
+    <div className="demo-stage" style={{ "--demo-scale": demoScale }}>
+      <div className="demo-window-slot">
+        <div className="demo-window">{shellNode}</div>
+      </div>
       <footer className="demo-caption">
         <span>XMU FIT {s.settings?.version || "v1.1.4"} · 1180×680 原生桌面窗口比例交互体验（离线模拟数据，无需账号）</span>
         <span className="demo-caption-links">

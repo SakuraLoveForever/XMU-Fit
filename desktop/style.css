@@ -1421,9 +1421,18 @@ main.locked-main {
     radial-gradient(640px 400px at 18% 88%, rgba(93, 242, 184, 0.1), transparent 60%),
     #05040b;
 }
+.demo-window-slot {
+  position: relative;
+  width: calc(1180px * var(--demo-scale, 1));
+  height: calc(680px * var(--demo-scale, 1));
+  flex-shrink: 0;
+}
 .demo-window {
-  width: min(1180px, calc(100vw - 32px));
-  height: min(680px, calc(100dvh - 68px));
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1180px;
+  height: 680px;
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid rgba(188, 166, 255, 0.24);
@@ -1431,13 +1440,14 @@ main.locked-main {
     0 32px 90px rgba(0, 0, 0, 0.72),
     0 0 60px rgba(108, 78, 242, 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  transform: translateZ(0);
+  transform: scale(var(--demo-scale, 1)) translateZ(0);
+  transform-origin: top left;
 }
 .demo-window > .v-shell {
   height: 100%;
 }
 .demo-caption {
-  width: min(1180px, calc(100vw - 32px));
+  width: min(calc(1180px * var(--demo-scale, 1)), calc(100vw - 32px));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1460,22 +1470,6 @@ main.locked-main {
   color: #ffffff;
   text-decoration: underline;
 }
-@media (max-width: 960px), (max-height: 640px) {
-  .demo-stage {
-    padding: 0;
-    gap: 0;
-  }
-  .demo-window {
-    width: 100vw;
-    height: 100dvh;
-    border-radius: 0;
-    border: 0;
-    box-shadow: none;
-  }
-  .demo-caption {
-    display: none;
-  }
-}
 
 /* A filtered glass surface otherwise traps the fixed venue drawer in the strip. */
 .venue-strip:has(.drawer-backdrop) {
@@ -1485,47 +1479,56 @@ main.locked-main {
   z-index: 70;
 }
 
+/* Keep the framed 1180x680 demo on its native desktop layout even on shorter viewports. */
 @media (max-width: 960px), (max-height: 600px) {
-  main.locked-main:not(:has(.structured-logs)) { overflow: auto; scroll-padding-bottom: 18px; }
-  .content, .shell-body > aside { overflow: auto; }
-  main.locked-main:not(:has(.structured-logs)) .content { overflow: visible; flex: 1 0 auto; padding-bottom: 20px; }
-  .shell-body > aside button, .v-slot { flex-shrink: 0; }
-  .lobby-cockpit { flex: 1 0 auto; min-height: 540px; }
-  .toolbar, .dayhead, .sports-body, .drawer-foot { flex-wrap: wrap; }
-  .sports-picker.sports-compact, .sports-body { max-width: 100%; }
-  .sports-body .sports-presets { max-width: 100%; overflow-x: auto; }
-  .priority-preview { max-height: 210px; }
-  .p-pages, .structured-logs, .queue-page { flex: 1 0 540px; }
-  .plan-grid, .stats-grid, .set-grid-2, .q-split {
-    grid-auto-rows: minmax(420px, auto);
-    overflow: auto;
+  :where(body:not(:has(.demo-stage))) {
+    main.locked-main:not(:has(.structured-logs)) { overflow: auto; scroll-padding-bottom: 18px; }
+    .content, .shell-body > aside { overflow: auto; }
+    main.locked-main:not(:has(.structured-logs)) .content { overflow: visible; flex: 1 0 auto; padding-bottom: 20px; }
+    .shell-body > aside button, .v-slot { flex-shrink: 0; }
+    .lobby-cockpit { flex: 1 0 auto; min-height: 540px; }
+    .toolbar, .dayhead, .sports-body, .drawer-foot { flex-wrap: wrap; }
+    .sports-picker.sports-compact, .sports-body { max-width: 100%; }
+    .sports-body .sports-presets { max-width: 100%; overflow-x: auto; }
+    .priority-preview { max-height: 210px; }
+    .p-pages, .structured-logs, .queue-page { flex: 1 0 540px; }
+    .plan-grid, .stats-grid, .set-grid-2, .q-split {
+      grid-auto-rows: minmax(420px, auto);
+      overflow: auto;
+    }
+    .plan-head, .plan-foot, .plan-foot-btns, .booking-test-mode, .orders-topbar,
+    .orders-bar-left, .wk-mini-tabs, .ex-controls, .set-tabs { flex-wrap: wrap; }
+    .heatmap-card, .stats-retention-card { overflow: auto; }
+    .log-table-card { overflow-x: auto; }
+    .log-heading, .log-rows { min-width: 530px; }
   }
-  .plan-head, .plan-foot, .plan-foot-btns, .booking-test-mode, .orders-topbar,
-  .orders-bar-left, .wk-mini-tabs, .ex-controls, .set-tabs { flex-wrap: wrap; }
-  .heatmap-card, .stats-retention-card { overflow: auto; }
-  .log-table-card { overflow-x: auto; }
-  .log-heading, .log-rows { min-width: 530px; }
 }
 @media (max-width: 960px) {
-  .lobby-cockpit { flex-direction: column; }
-  .lobby-main { flex: 1 0 auto; }
-  .days { flex: 1 0 auto; grid-auto-rows: minmax(260px, auto); }
-  .day .slots-list { flex: 1 0 auto; max-height: 55dvh; }
-  .lobby-console { width: 100%; }
-  .status-capsule { display: none; }
-  header.titlebar { grid-template-columns: minmax(0, 1fr) auto; }
+  :where(body:not(:has(.demo-stage))) {
+    .lobby-cockpit { flex-direction: column; }
+    .lobby-main { flex: 1 0 auto; }
+    .days { flex: 1 0 auto; grid-auto-rows: minmax(260px, auto); }
+    .day .slots-list { flex: 1 0 auto; max-height: 55dvh; }
+    .lobby-console { width: 100%; }
+    .status-capsule { display: none; }
+    header.titlebar { grid-template-columns: minmax(0, 1fr) auto; }
+  }
 }
 @media (max-width: 720px) {
-  .days { grid-template-columns: minmax(0, 1fr); }
-  .plan-body .plan-row-3, .plan-body .plan-week-row { grid-template-columns: minmax(0, 1fr); }
-  .cmd-trigger, .toolbar-status, .hero p { display: none; }
+  :where(body:not(:has(.demo-stage))) {
+    .days { grid-template-columns: minmax(0, 1fr); }
+    .plan-body .plan-row-3, .plan-body .plan-week-row { grid-template-columns: minmax(0, 1fr); }
+    .cmd-trigger, .toolbar-status, .hero p { display: none; }
+  }
 }
 @media (max-width: 480px) {
-  .content { padding: 8px; }
-  .titlebar-right .profile { max-width: 78px; }
-  .brand-inline strong { display: none; }
-  .day .v-slot { padding-inline: 5px; }
-  .slotcheck { gap: 4px; }
-  .slotcheck .plasma-track { display: none; }
-  .v-slot .v-quick, .set-tabs button { padding-inline: 5px; }
+  :where(body:not(:has(.demo-stage))) {
+    .content { padding: 8px; }
+    .titlebar-right .profile { max-width: 78px; }
+    .brand-inline strong { display: none; }
+    .day .v-slot { padding-inline: 5px; }
+    .slotcheck { gap: 4px; }
+    .slotcheck .plasma-track { display: none; }
+    .v-slot .v-quick, .set-tabs button { padding-inline: 5px; }
+  }
 }
