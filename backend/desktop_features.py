@@ -196,10 +196,77 @@ class DesktopFeatures:
     def identity_status_changed(self, status):
         if self.app._closing:
             return
+        pending = getattr(self, '_login_expiry_check', None)
+        self._login_expiry_check = None
+        if pending is not None and self._current_login_expiry(pending):
+            if status.state == 'valid':
+                self._login_expiry_verified = pending[0]
+                self.app.run_error = ''
+                self.app.status.set('登录有效，场次获取失败，请刷新场次后重试')
+            else:
+                labels = {'expired':'登录已失效，请重新登录后重试',
+                          'network':'登录状态暂未确认，网络验证失败，请稍后验证或刷新',
+                          'invalid':'登录状态暂未确认，验证响应异常，请稍后验证',
+                          'missing':'尚未登录，请登录后刷新场次',
+                          'changed':'账号已变化，请核对当前账号后刷新场次'}
+                text = labels.get(status.state, '登录状态暂未确认，请稍后验证或刷新')
+                self.app.run_error = text
+                self.app.status.set(text)
+                if status.state == 'expired':
+                    self.event('login_expired', '登录失效，请重新扫码认证')
         if status.state == 'valid':
             self.app.account.configure(text='登录有效')
         elif status.state in ('expired', 'invalid', 'missing', 'changed', 'network'):
             self.app.account.configure(text=status.label)
+
+    def _current_login_expiry(self, pending, *, check_deadline=True):
+        owner, generation, panel, fingerprint, deadline, http, session_generation = pending
+        app = self.app
+        session = panel.manager.session
+        return (not app._closing and app.client is owner and app.generation == generation
+                and self.identity is panel and (not check_deadline or time.monotonic() < deadline)
+                and getattr(owner, 'client', None) is http
+                and getattr(http, 'session_generation', None) == session_generation
+                and fingerprint == (session.get('sid'), session.get('uid')))
+
+    def defer_login_expiry(self, owner):
+        """Let an identity check and authorized renewal settle before claiming expiry."""
+        panel = self.identity
+        if panel is None or self.app._closing or self.app.client is not owner:
+            return
+        session = panel.manager.session
+        from booking import Booking
+        if type(owner) is Booking and (str(getattr(owner.api, '_uid', '')) != str(session.get('uid', ''))
+                or getattr(owner.client, '_session_token', None) != session.get('sid')):
+            return
+        http = getattr(owner, 'client', None)
+        pending = (owner, self.app.generation, panel,
+                   (session.get('sid'), session.get('uid')), time.monotonic() + 30,
+                   http, getattr(http, 'session_generation', None))
+        self._login_expiry_check = pending
+
+        def verify():
+            if getattr(self, '_login_expiry_check', None) is not pending:
+                return
+            if not self._current_login_expiry(pending):
+                self._login_expiry_check = None
+                return
+            if self.app.login_process:
+                self.app.after(150, verify)
+            elif not panel.busy:
+                panel.validate()
+            # The in-flight panel result reaches identity_status_changed on Tk.
+
+        def expire():
+            if getattr(self, '_login_expiry_check', None) is pending:
+                self._login_expiry_check = None
+                if self._current_login_expiry(pending, check_deadline=False):
+                    text = '登录验证未完成，场馆请求已停止，请稍后验证或刷新'
+                    self.app.run_error = text
+                    self.app.status.set(text)
+
+        self.app.after(500, verify)
+        self.app.after(30000, expire)
 
     def session_changed(self):
         if self.app._closing:return
@@ -207,6 +274,12 @@ class DesktopFeatures:
         fingerprint=(session.get('sid'),session.get('uid'))
         if self.app.client and fingerprint==self.app.loaded_session:
             self.app.account.configure(text='登录有效')
+            if getattr(self, '_login_expiry_verified', None) is self.app.client:
+                self._login_expiry_verified = None
+                if getattr(self, '_login_expiry_resumed', None) is self.app.client:
+                    self.app.status.set('登录有效，场馆接口状态仍异常，请稍后刷新或重新开始')
+                    return
+                self._login_expiry_resumed = self.app.client
             self.resume_paused()
             return
         if self.app.monitoring and self.paused_run is None:
@@ -258,8 +331,9 @@ class DesktopFeatures:
             if progress:progress("正在验证学校登录…")
             status = manager.validate(client, force=True)
         if status.state != "valid":
-            from booking import SafeError, RetryLater
+            from booking import SafeError, RetryLater, AuthenticationExpired
             if status.state=='network':raise NetworkWait(status.label)
+            if status.state=='expired':raise AuthenticationExpired(status.label)
             raise SafeError(status.label)
         if progress:progress("正在核对官方预约…")
         snapshot=self._reminder_session
@@ -308,6 +382,17 @@ class DesktopFeatures:
         from booking import Slot
         app=self.app
         account=getattr(app.client,'account','')
+        queue = getattr(app, "booking_queue", None)
+        snapshot = result.snapshot
+        if queue is not None and snapshot.complete and not snapshot.history_omitted:
+            from diagnostics import logger
+            conflicted = {row.order_id for row in snapshot.records if row.state != "cancelled"}
+            for row in snapshot.records:
+                if row.state == "cancelled" and row.order_id and row.order_id not in conflicted:
+                    try:
+                        queue.engine.cancel_receipt(account, row)
+                    except Exception:
+                        logger.exception("取消后的队列执行记录更新失败")
         for order in result.confirmed:
             if getattr(app.client,"multi",False) is not True:app.completed_dates.add(order.date)
             self.record_task(order.date,'success')
@@ -593,7 +678,7 @@ class DesktopFeatures:
 
     def event(self,kind,text,day=None):
         if kind=="error":
-            kind="login_expired" if any(word in text for word in ("登录","认证","会话")) else "result_unknown" if any(word in text for word in ("未知","核对")) else "booking_failed"
+            kind="result_unknown" if any(word in text for word in ("未知","核对")) else "booking_failed"
         account=getattr(self.app.client,'account','')
         day=day or self.app.date.get() or now().date().isoformat()
         if self.feishu_master:self.event_notifier.emit(kind,account,day=day,hook=self.app.hook.get().strip(),secret=self.app.secret.get().strip())

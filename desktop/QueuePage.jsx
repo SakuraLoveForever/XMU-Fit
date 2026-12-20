@@ -13,6 +13,8 @@ const states = {
   success: "成功",
   unknown: "待核对",
   skipped: "已跳过",
+  cancelled: "已取消",
+  recorded: "执行记录",
 };
 
 function newTask(preset, defaultTime = "07:00", defaultAdvance = 1) {
@@ -37,6 +39,9 @@ function newTask(preset, defaultTime = "07:00", defaultAdvance = 1) {
 }
 
 function nextRollingOccurrence(t, nowMs) {
+  if (t.display_date && t.display_start) {
+    return {startDate: t.display_start.slice(0, 10), entryDate: t.display_date};
+  }
   if (t.mode !== "weekly" || !(t.weekdays || []).length || !t.time) return null;
   const nowBj = beijingMinute(new Date(nowMs).toISOString()); // YYYY-MM-DDTHH:MM
   const [todayStr, nowClock] = nowBj.split("T");
@@ -236,7 +241,7 @@ export default function QueuePage({ s, send, go }) {
   const picked = presets.filter((p) => selected.includes(p.id));
   const active = queue.running || queue.paused;
   const locked = active || queue.busy || pending || s.offline || !s.has_session;
-  const tasks = draft ?? queue.tasks ?? [];
+  const tasks = draft ? draft.map(({display_date, display_start, ...task}) => task) : queue.tasks ?? [];
   const enabled = tasks.filter((t) => t.enabled).length;
   const conflict = s.plan?.enabled ? "预约计划已启用（与队列互斥）" : s.monitoring ? "大厅自动监控正在运行" : "";
   const slots = [...presets.flatMap((p) => p.times || []), ...(s.slots || []).filter((x) => !x.paid).map((x) => x.time)];

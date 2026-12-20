@@ -48,7 +48,7 @@ class QueueRuntime:
 
     def snapshot(self):
         self._sync_session()
-        state = self.engine.snapshot()
+        state = self.engine.snapshot(self._moment())
         if self.error:
             state["message"] = self.error
         state["busy"] = self.runner.busy or self._preflighting
@@ -265,7 +265,7 @@ class QueueRuntime:
         try:
             if status == "unknown":
                 self._validated = None
-            self.engine.finish(status, message, self._moment())
+            self.engine.finish(status, message, self._moment(), receipt=getattr(self.runner, "receipt", None))
             if (status in ("success", "failed") or (status == "retry" and not self.app.busy and not self.app.draining)) and not self.app._closing:
                 self.step()
         except Exception:

@@ -440,6 +440,13 @@ class SportsDesk:
                 self.cancel_message=str(error) if isinstance(error,CatalogError) else "取消结果待核对，请刷新官方记录，勿重复操作"
             else:
                 logger.info("官方订单已确认取消 date=%s time=%s", row.date, row.time)
+                queue = getattr(a, "booking_queue", None)
+                if queue is not None:
+                    try:
+                        queue.engine.cancel_receipt(client.account, row)
+                    except Exception:
+                        logger.exception("取消后的队列执行记录更新失败")
+
                 self.cancel_message="学校已确认取消，正在同步官方记录"
                 orders.records=tuple(replace(r,state="cancelled",status_text="已取消") if r==row else r for r in orders.records)
                 orders.render()

@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta
 from secrets import token_hex
 import time
+import hashlib
 
 
 def _date(value):
@@ -106,7 +107,91 @@ class QueueEngine:
             self.message = "队列保存失败，已停止，请核对订单"
             raise
 
-    def snapshot(self):
+    def _display_retry_window(self, task, day, results, moment):
+        """Read the same window evidence as scheduling without changing queue state."""
+        entry = _date(day)
+        if entry < moment.date():
+            return None
+        records = results.get(day, {})
+        start = datetime.combine(entry, _clock(task["time"]), tzinfo=moment.tzinfo)
+        start -= timedelta(days=task["advance"])
+        effective = moment
+        mono = time.monotonic()
+        if task["fallback"]:
+            matching = [t for t in self._sync()["tasks"] if t["enabled"] and _matches(t, entry)]
+            primary = [t for t in matching if not t["fallback"]]
+            if (not primary or any(records.get(t["id"], {}).get("status") in ("success", "unknown") for t in matching)
+                    or not all(records.get(t["id"], {}).get("status") == "failed" for t in primary)):
+                return None
+            failures = [datetime.fromisoformat(records[t["id"]]["failed_at"])
+                        for t in primary if "failed_at" in records.get(t["id"], {})]
+            if not failures:
+                return None
+            start = max(start, max(failures))
+            for t in primary:
+                clock = self._failure_clocks.get((self.owner, t["id"], day))
+                if clock is not None:
+                    stamp, sampled = clock
+                    effective = max(effective, stamp + timedelta(seconds=max(0, mono - sampled)))
+        midnight = datetime.combine(entry + timedelta(days=1), datetime.min.time(), tzinfo=moment.tzinfo)
+        deadline = min(start + timedelta(minutes=min(5, task.get("minutes", 5))), midnight)
+        bound = self._window_deadlines.get((self.owner, task["id"], day, start.isoformat()))
+        if bound is not None:
+            effective = max(effective, deadline - timedelta(seconds=bound - mono))
+        return start if start <= effective < deadline else None
+
+    def _display_day(self, task, results, moment):
+        if task["mode"] == "once":
+            return task["date"]
+        # An unresolved submission remains visible across midnight.
+        for day in sorted(results, reverse=True):
+            if results[day].get(task["id"], {}).get("status") == "unknown":
+                return day
+        today = moment.date()
+        yesterday_entry = today + timedelta(days=task["advance"] - 1)
+        previous = yesterday_entry.isoformat()
+        if (_matches(task, yesterday_entry)
+                and results.get(previous, {}).get(task["id"], {}).get("status") == "retry"
+                and self._display_retry_window(task, previous, results, moment) is not None):
+            return previous
+        for offset in range(15):
+            operation = today + timedelta(days=offset)
+            entry = operation + timedelta(days=task["advance"])
+            if not _matches(task, entry):
+                continue
+            start = datetime.combine(operation, _clock(task["time"]), tzinfo=moment.tzinfo)
+            if (offset or moment < start + timedelta(minutes=5)
+                    or task["id"] in results.get(entry.isoformat(), {})):
+                return entry.isoformat()
+        return ""
+
+    @staticmethod
+    def receipt_key(order_id):
+        return hashlib.sha256(str(order_id).encode()).hexdigest() if order_id else ""
+
+    def cancel_receipt(self, account, row):
+        data = self._sync()
+        if account != self.owner or not getattr(row, "order_id", ""):
+            return False
+        matched = []
+        order = self.receipt_key(row.order_id)
+        for tid, result in data["results"].get(row.date, {}).items():
+            receipt = result.get("receipt", {})
+            if (result.get("status") == "success" and not result.get("cancelled")
+                    and receipt.get("order") == order
+                    and all(str(receipt.get(key, "")) == str(getattr(row, attr, ""))
+                            for key, attr in (("time", "time"), ("stadium", "stadium_id"),
+                                              ("venue", "venue_id"), ("area", "area_id")))):
+                matched.append(tid)
+        if not matched:
+            return False
+        results = deepcopy(data["results"])
+        for tid in matched:
+            results[row.date][tid]["cancelled"] = True
+        self._store(dict(data, results=results))
+        return True
+
+    def snapshot(self, moment=None):
         data = self._sync()
         rows = []
         recent = sorted(data["results"], reverse=True)
@@ -115,15 +200,36 @@ class QueueEngine:
             row.update(status="waiting", message="")
             if task["mode"] == "once" and task["date"] in task["skip"]:
                 row.update(status="skipped", message="已跳过该入场日")
+            display_day = self._display_day(task, data["results"], moment) if moment is not None else None
+            if display_day is not None:
+                row["display_date"] = display_day
+                operation = _date(display_day) - timedelta(days=task["advance"]) if display_day else None
+                row["display_start"] = (datetime.combine(operation, _clock(task["time"])).isoformat()
+                                        if operation else "")
+                if (display_day and data["results"].get(display_day, {}).get(task["id"], {}).get("status") == "retry"):
+                    actual = self._display_retry_window(task, display_day, data["results"], moment)
+                    if actual is not None:
+                        row["display_start"] = actual.isoformat()
             for day in recent:
                 result = data["results"][day].get(task["id"])
-                if result and _matches(task, date.fromisoformat(day)):
+                if result and _matches(task, date.fromisoformat(day)) and (display_day is None or day == display_day):
                     row.update(status=result["status"], message=f"{day} · {result['message']}")
+                    if result["status"] == "success":
+                        if result.get("cancelled"):
+                            row.update(status="cancelled", message=f"{day} · 该次预约已确认取消")
+                        elif moment is not None and not result.get("receipt"):
+                            row.update(status="recorded", message=f"{day} · 曾执行成功，当前预约状态请查我的预约")
                     break
             if self.active and self.owner == self._active_owner and self.active["id"] == task["id"]:
-                row.update(status="running", message=self.active["date"] + " · 执行中")
+                row.update(status="running", message=self.active["date"] + " · 执行中",
+                           display_date=self.active["date"], display_start=self.active.get("_planned_start", ""))
             rows.append(row)
-        return dict(tasks=rows, running=self.running, paused=self.paused, message=self.message)
+        message = self.message
+        old_success = any(result.get("status") == "success" and result.get("message") == message
+                          for records in data["results"].values() for result in records.values())
+        if moment is not None and old_success and not any(row["status"] == "running" for row in rows):
+            message = "队列运行中" if self.running else "队列已停止"
+        return dict(tasks=rows, running=self.running, paused=self.paused, message=message)
 
     def _save(self, rows, data):
         if not isinstance(rows, list):
@@ -337,7 +443,7 @@ class QueueEngine:
             self.message = "队列已完成"
         return deepcopy(task)
 
-    def finish(self, status, message, now=None):
+    def finish(self, status, message, now=None, receipt=None):
         if status not in ("success", "retry", "failed", "unknown"):
             raise ValueError("任务结果格式错误")
         data = self._sync()
@@ -349,6 +455,8 @@ class QueueEngine:
             now = max(now, end - timedelta(seconds=task['_deadline_monotonic'] - time.monotonic()))
         results = deepcopy(data["results"])
         results[task["date"]][task["id"]] = dict(status=status, message=message)
+        if status == "success" and isinstance(receipt, dict) and receipt:
+            results[task["date"]][task["id"]]["receipt"] = deepcopy(receipt)
         if status == "failed":
             results[task["date"]][task["id"]]["failed_at"] = (now or self._started).isoformat()
             self._failure_clocks[self.owner, task['id'], task['date']] = (now or self._started, time.monotonic())

@@ -18,6 +18,7 @@ class QueueRunner:
         self.app = app
         self._cancel = None
         self._rotations = {}
+        self.receipt = None
 
     @property
     def busy(self):
@@ -30,6 +31,7 @@ class QueueRunner:
     def attempt(self, task, done, *, skip_validate=False, on_validated=None, queue_courts=None):
         if self.busy:
             raise RuntimeError("正在执行其他预约任务")
+        self.receipt = None
         app = self.app
         owner = app.client
         test_minutes = app.test_minutes if app.test_mode else None
@@ -218,6 +220,12 @@ class QueueRunner:
                     app.enqueue_feishu_notice(result, owner.account)
                 except Exception:
                     logger.exception("多任务预约已成功，通知或回执未更新")
+                from queue_engine import QueueEngine
+                self.receipt = dict(order=QueueEngine.receipt_key(getattr(result, "confirmed_id", "")),
+                                    time=result.time, stadium=str(result.stadium_id),
+                                    venue=str(result.venue_id), area=str(result.column_id))
+                if not self.receipt["order"]:
+                    self.receipt = None
                 report("success", f"预约成功 · {result.time} {result.area_name}", keep_validation=True)
 
         try:

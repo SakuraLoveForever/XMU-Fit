@@ -659,13 +659,19 @@ class App(tk.Tk):
         if not self.client or self.busy or self.monitoring or self.login_process:
             return
         self.status.set("正在读取场馆接口…")
-        self.work(self.client.query, done or self.refreshed)
+        owner, generation = self.client, self.generation
+        def completed(slots, error):
+            if self._closing or self.client is not owner or self.generation != generation:
+                return
+            (done or self.refreshed)(slots, error)
+        self.work(owner.query, completed)
 
     def refreshed(self, slots, error):
         if error:
             self.failed(error)
             return
         self.slots = slots
+        self.features._login_expiry_resumed = None
         self.features.record(slots)
         dates = sorted({s.date for s in slots})
         if self.badminton_mode() == "court":
@@ -1095,6 +1101,7 @@ class App(tk.Tk):
                     self.failed(error)
                 return
             if self.network_failures>=3:self.features.event("network_recovered","网络已恢复")
+            self.features._login_expiry_resumed = None
             self.network_failures = 0
             self.last_poll_clock=(time.time(),time.monotonic())
             if resume_check and type(client) is Booking:
@@ -1656,8 +1663,12 @@ class App(tk.Tk):
         if self.monitoring and any(word in text for word in ("登录","认证","会话")):
             self.features.paused_run=dict(account=getattr(self.client,"account",None),dates=list(self.target_dates),completed=set(self.completed_dates),stopped=set(self.features.stopped),deadline=self.run_deadline,mode=self.task_mode,test_run=self._run_test_minutes is not None,scheduled_rule=self.scheduled_rule)
         self.stop(manual=False)
-        self.features.event("error",text)
-        text = str(error) if isinstance(error, SafeError) else "操作失败，请检查网络或重新登录后重试。"
+        if isinstance(error, AuthenticationExpired):
+            self.features.defer_login_expiry(self.client)
+        else:
+            self.features.event("error",text)
+        text = ('场馆请求未完成，登录状态待确认' if isinstance(error, AuthenticationExpired)
+                else str(error) if isinstance(error, SafeError) else "操作失败，请检查网络或重新登录后重试。")
         self.run_error = text
         self.status.set(text)
 
