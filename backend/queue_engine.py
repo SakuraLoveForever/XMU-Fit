@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from secrets import token_hex
+import time
 
 
 def _date(value):
@@ -82,6 +83,8 @@ class QueueEngine:
         self.message = ""
         self._next = {}
         self._active_owner = None
+        self._window_deadlines = {}
+        self._failure_clocks = {}
 
     def _sync(self):
         owner = getattr(self.app.client, "account", None)
@@ -183,6 +186,10 @@ class QueueEngine:
     def _choose(self, tasks, results, now):
         # Include the previous start day for advance windows spanning midnight.
         today = now.date()
+        monotonic_now = time.monotonic()
+        oldest = (today - timedelta(days=1)).isoformat()
+        self._window_deadlines = {k: v for k, v in self._window_deadlines.items() if k[2] >= oldest}
+        self._failure_clocks = {k: v for k, v in self._failure_clocks.items() if k[2] >= oldest}
         days = {}
         for index, task in enumerate(tasks):
             dates = ([today, today + timedelta(days=1)] if task["mode"] == "weekly"
@@ -208,6 +215,7 @@ class QueueEngine:
                 start = datetime.combine(day, _clock(task["time"]), tzinfo=now.tzinfo)
                 if task["advance"]:
                     start -= timedelta(days=1)
+                effective_now = now
                 if task["fallback"]:
                     outcomes = [records.get(t["id"], {}) for t in primary]
                     won = any(records.get(t["id"], {}).get("status") in ("success", "unknown")
@@ -223,12 +231,26 @@ class QueueEngine:
                         records[tid] = dict(status="skipped", message="同日普通任务均已错过")
                         continue
                     start = max(start, max(failures))
-                if now < start:
-                    continue
+                    for primary_task in primary:
+                        clock = self._failure_clocks.get((self.owner, primary_task['id'], key))
+                        if clock is not None:
+                            stamp, sampled = clock
+                            effective_now = max(effective_now, stamp + timedelta(seconds=max(0, monotonic_now - sampled)))
                 midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=now.tzinfo)
                 # Discard stale schedules; never use this deadline to repeat a failed booking.
                 deadline = min(start + timedelta(minutes=min(5, task.get("minutes", 5))), midnight)
-                if now >= deadline:
+                window = (self.owner, tid, key, start.isoformat())
+                bound = self._window_deadlines.get(window)
+                if bound is not None:
+                    effective_now = max(effective_now, deadline - timedelta(seconds=bound - monotonic_now))
+                if effective_now >= start:
+                    estimate = monotonic_now + (deadline - effective_now).total_seconds()
+                    bound = estimate if bound is None else min(bound, estimate)
+                    self._window_deadlines[window] = bound
+                expired = bound is not None and monotonic_now >= bound
+                if effective_now < start and not expired:
+                    continue
+                if effective_now >= deadline or expired:
                     attempted = tid in records
                     if task["mode"] == "weekly" and not attempted:
                         continue
@@ -237,11 +259,13 @@ class QueueEngine:
                                         message=(f"执行窗口已结束（{last_message}）" if attempted and last_message else "已错过执行时间"))
                     if attempted:
                         records[tid]["failed_at"] = deadline.isoformat()
-                elif (tid, key) not in self._next or now >= self._next[tid, key]:
-                    candidates.append((task["fallback"], index, key, task, deadline))
+                        self._failure_clocks[self.owner, tid, key] = (deadline, bound if bound is not None else monotonic_now)
+                elif (tid, key) not in self._next or effective_now >= self._next[tid, key]:
+                    candidates.append((task["fallback"], index, key, task, deadline, start, bound))
         if candidates:
-            _, _, key, task, deadline = min(candidates)
-            return dict(task, date=key, deadline=deadline.isoformat())
+            _, _, key, task, deadline, start, bound = min(candidates)
+            return dict(task, date=key, deadline=deadline.isoformat(), _planned_start=start.isoformat(),
+                        _deadline_monotonic=bound)
 
     def next_start(self, now):
         """Return (start_datetime, entry_date_str) for the earliest upcoming enabled primary task."""
@@ -268,6 +292,25 @@ class QueueEngine:
                 if start > now:
                     upcoming.append((start, key))
         return min(upcoming) if upcoming else None
+
+    def day_tasks(self, day):
+        """Frozen account task scopes, including backups, for one entry date."""
+        parsed = _date(day)
+        return tuple(deepcopy(t) for t in self._sync()["tasks"]
+                     if t["enabled"] and _matches(t, parsed))
+
+    def first_court(self, start, day):
+        """Prepare only the first primary due at this opening."""
+        records = self._sync()['results'].get(day, {})
+        for task in self.day_tasks(day):
+            if task["fallback"] or records.get(task['id'], {}).get('status') not in (None, 'retry'):
+                continue
+            opening = datetime.combine(_date(day), _clock(task["time"]), tzinfo=start.tzinfo)
+            if task["advance"]:
+                opening -= timedelta(days=1)
+            if opening == start:
+                return deepcopy(task["court"])
+        return None
 
     def tick(self, now):
         data = self._sync()
@@ -301,10 +344,14 @@ class QueueEngine:
         task, self.active = self.active, None
         if not task or self._active_owner != self.owner:
             return
+        if now is not None and task.get('_deadline_monotonic') is not None:
+            end = datetime.fromisoformat(task['deadline'])
+            now = max(now, end - timedelta(seconds=task['_deadline_monotonic'] - time.monotonic()))
         results = deepcopy(data["results"])
         results[task["date"]][task["id"]] = dict(status=status, message=message)
         if status == "failed":
             results[task["date"]][task["id"]]["failed_at"] = (now or self._started).isoformat()
+            self._failure_clocks[self.owner, task['id'], task['date']] = (now or self._started, time.monotonic())
         if status == "retry":
             interval = timedelta(seconds=self.app.poll_seconds)
             self._next[task["id"], task["date"]] = (now or self._started) + interval

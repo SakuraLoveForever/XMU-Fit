@@ -29,6 +29,7 @@ class IdentityManager:
         self._status = LoginStatus('local' if self.session.get('sid') and self.session.get('uid') else 'missing',
                                    LABELS['local' if self.session.get('sid') and self.session.get('uid') else 'missing'])
         self._last_attempt = None
+        self._first_page = None
         self._epoch = 0
         self._last_renewal = (storage.load('identity-status') or {}).get('renewal_attempt')
         self._register()
@@ -58,6 +59,7 @@ class IdentityManager:
         if not isinstance(session, dict) or not session.get('sid') or not session.get('uid'):
             raise ValueError('登录结果不完整')
         self._epoch += 1
+        self._first_page = None
         old_uid = self.session.get('uid')
         self.session = dict(session)
         self._register()
@@ -68,6 +70,7 @@ class IdentityManager:
 
     def clear(self):
         self._epoch += 1
+        self._first_page = None
         self.storage.clear('session')
         self.storage.clear('identity-preferences')
         self.storage.clear('identity-status')
@@ -88,16 +91,26 @@ class IdentityManager:
                 return self.snapshot()
             if not self.session.get('sid') or not self.session.get('uid'):
                 return self._set('missing')
+            api_uid = getattr(booking.api, '_uid', None)
+            if isinstance(api_uid, (str, int)) and str(api_uid) != str(self.session['uid']):
+                self._first_page = None
+                return self._set('changed', changed=True)
             epoch = self._epoch
+            self._first_page = None
             self._last_attempt = now
             self._set('checking')
             try:
                 # 与预约请求共用锁，不能在提交期间修改HTTP会话。
                 lock = getattr(booking, '_lock', threading.RLock())
                 with lock:
-                    result = booking.api.my_subscribe(page=1)
+                    api, http = booking.api, booking.client
+                    session_generation = getattr(http, 'session_generation', None)
+                    result = api.my_subscribe(page=1)
                 if epoch != self._epoch:
                     return self.snapshot()
+                if (booking.api is not api or booking.client is not http
+                        or getattr(http, 'session_generation', None) != session_generation):
+                    return self._set('invalid')
                 if not isinstance(result, dict):
                     return self._set('invalid')
                 if result.get('status') == 1:
@@ -110,6 +123,11 @@ class IdentityManager:
                         uids = {str(r['uid']) for r in rows if isinstance(r, dict) and r.get('uid')}
                         if uids and uids != {str(self.session['uid'])}:
                             return self._set('changed', changed=True)
+                    if str(getattr(booking.api, '_uid', '')) == str(self.session['uid']):
+                        from orders import ValidatedFirstPage
+                        evidence = ValidatedFirstPage(api, dict(result, data=rows), self.session['uid'])
+                        evidence.generation = session_generation
+                        self._first_page = evidence
                     return self._set('valid', checked=True)
                 info = str(result.get('info', result.get('msg', '')))
                 if any(x in info.lower() for x in ('登录', '登陆', '认证', 'login', 'expired', 'session')):
@@ -121,8 +139,13 @@ class IdentityManager:
         finally:
             self._lock.release()
 
+    def take_first_page(self, booking):
+        evidence, self._first_page = self._first_page, None
+        return evidence if self._status.state == 'valid' and evidence is not None and evidence.api is booking.api else None
+
     def renew(self, booking, client_factory=None):
         """仅重放本程序官方扫码交接的原签名参数；失败交还用户，不改时间戳/签名。"""
+        self._first_page = None
         if not self.preferences.get('auto_login') or not self.session.get('auth_params'):
             return self._set('expired')
         if self._last_renewal is not None and self.clock() - self._last_renewal < self.min_interval:

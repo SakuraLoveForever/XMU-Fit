@@ -16,7 +16,7 @@ from tkinter import messagebox, ttk
 
 from auth import load, save
 from platform_support import worker_command
-from booking import Booking, SafeError, RetryLater, Cancelled, Slot, notify, validate_hook
+from booking import Booking, SafeError, RetryLater, AuthenticationExpired, PreSubmitAuthenticationExpired, Cancelled, Slot, notify, validate_hook
 from ocr_process import IsolatedSolver as CaptchaSolver
 from diagnostics import logger, register_secrets, configure_logging, poll_interval_ms
 from log_window import LogWindow
@@ -834,6 +834,8 @@ class App(tk.Tk):
             self.task_mode = "test"
         self.last_poll_clock=None
         self.last_validation_clock=None
+        self._monitor_wake_clock = None
+        self._monitor_session_generation = None
         self._preflight_armed_day=None
         self._preflight_done_day=None
         scheduled = self.task_mode == "scheduled"
@@ -900,6 +902,12 @@ class App(tk.Tk):
             if generation != self.generation or not self.monitoring:
                 return
             if error:
+                if not cancelled.is_set() and self.monitor_wait_seconds()>0:
+                    start=self._booking_clock()
+                    hour,minute=map(int,self.monitor_start_var.get().split(':'))
+                    start=start.replace(hour=hour,minute=minute,second=0,microsecond=0)
+                    for day in tuple(self.target_dates):
+                        self.features.preflight_failed(client,day,start,error,'orders')
                 if isinstance(error,RetryLater):
                     self.status.set(f"{error}，{self.poll_seconds} 秒后重新检查")
                     self.timer=self.after(self.poll_seconds*1000,begin_check)
@@ -908,6 +916,7 @@ class App(tk.Tk):
             self.initializing = False
             self.features.last_login_check=time.monotonic()
             self.last_validation_clock=(time.time(),time.monotonic())
+            self._monitor_session_generation = getattr(client.client, 'session_generation', None) if type(client) is Booking else None
             if self.monitor_wait_seconds() > 0:
                 self._preflight_done_day=self.features.current_time().date().isoformat()
             self.solver = solver
@@ -1010,6 +1019,13 @@ class App(tk.Tk):
         delay = min(300, self.poll_seconds * 2 ** min(5, max(0,self.network_failures-1))) if network_failure else self.poll_seconds
         logger.warning("暂时失败 type=%s next_query_seconds=%s", type(error).__name__, delay)
         reason = "场次查询网络异常" if network_failure else "场次查询暂时失败"
+        if not network_failure:
+            for keyword, label in (("未开放", "场馆尚未开放"), ("受限", "学校服务暂时受限"),
+                                   ("验证码", "验证码校验暂未通过"), ("名额", "目标场次暂无名额"),
+                                   ("已满", "目标场次已满")):
+                if keyword in str(error):
+                    reason = label
+                    break
         self.status.set(f"{reason}，{delay} 秒后再次查询")
         if self.monitoring:
             if self.timer:self.after_cancel(self.timer)
@@ -1037,6 +1053,13 @@ class App(tk.Tk):
             self.features.event("missed_plan","计划允许的等待窗口已结束")
             self.stop(manual=False); self.status.set("计划允许的等待窗口已结束")
             return
+        if type(self.client) is Booking:
+            retry_at = getattr(self.client.client, 'retry_not_before', 0)
+            remaining = retry_at - time.monotonic() if isinstance(retry_at, (int,float)) else 0
+            if remaining > 0:
+                self.status.set('学校服务要求稍后重试，正在等待…')
+                self.timer = self.after(max(1, min(1000, int(remaining * 1000) + 1)), self.poll)
+                return
         if self.wait_for_monitor_start(self.poll):
             return
         if self.task_mode != "scheduled" and self.features.continuous.get() and self.target_dates and all(day in self.completed_dates or day in self.features.stopped for day in self.target_dates):
@@ -1044,7 +1067,8 @@ class App(tk.Tk):
             return
         generation = self.generation
         moment=(time.time(),time.monotonic())
-        previous=self.last_poll_clock
+        previous=getattr(self,'_monitor_wake_clock',None) or self.last_poll_clock
+        self._monitor_wake_clock = moment
         validated=getattr(self,"last_validation_clock",None)
         validation_is_newer=bool(validated and (not previous or validated[1] > previous[1]))
         if validation_is_newer:
@@ -1052,8 +1076,13 @@ class App(tk.Tk):
         # A completed order check provides a newer resume baseline than the
         # preceding poll. Its duration must not itself trigger another check.
         grace=90 if validation_is_newer else 60
-        resume_check=bool(previous and (moment[1]-previous[1]>max(grace,self.poll_seconds*3) or abs((moment[0]-previous[0])-(moment[1]-previous[1]))>5)) or self.network_failures>0
+        resume_check=bool(previous and (moment[1]-previous[1]>max(grace,self.poll_seconds*3) or abs((moment[0]-previous[0])-(moment[1]-previous[1]))>5))
         client=self.client
+        if type(client) is Booking:
+            current_session = getattr(client.client, 'session_generation', None)
+            resume_check = resume_check or (getattr(self, '_monitor_session_generation', current_session) != current_session)
+            resume_check = resume_check or bool(validated and moment[1]-validated[1] >= 300)
+            resume_check = resume_check or bool(self.network_failures and not validated)
         self.status.set("正在查询所选场次…")
 
         def done(slots, error):
@@ -1071,6 +1100,7 @@ class App(tk.Tk):
             if resume_check and type(client) is Booking:
                 self.features.last_login_check=time.monotonic()
                 self.last_validation_clock=self.last_poll_clock
+                self._monitor_session_generation = getattr(client.client, 'session_generation', None)
             self.slots = slots
             self.features.record(slots)
             self.attempted_dates = set()
@@ -1084,6 +1114,8 @@ class App(tk.Tk):
             progress("")
             if resume_check and type(client) is Booking:
                 self.features.validate_client(client, progress=progress)
+                self.last_validation_clock=(time.time(),time.monotonic())
+                self._monitor_session_generation = getattr(client.client, 'session_generation', None)
             progress("")
             started = time.monotonic()
             scope = (generation, getattr(client, "STADIUM", None), getattr(client, "VENUE", None))
@@ -1092,7 +1124,16 @@ class App(tk.Tk):
             interval = (started - prior[1]) * 1000 if prior and prior[0] == scope else None
             token = poll_interval_ms.set(interval)
             try:
-                return client.query()
+                try:
+                    return client.query()
+                except AuthenticationExpired:
+                    if type(client) is not Booking:raise
+                    progress('正在恢复学校登录…')
+                    self.features.validate_client(client, progress=progress, renew_expired=True)
+                    progress('')
+                    self.last_validation_clock=(time.time(),time.monotonic())
+                    self._monitor_session_generation = getattr(client.client, 'session_generation', None)
+                    return client.query()
             finally:
                 poll_interval_ms.reset(token)
         if not self.work(query, done):
@@ -1306,6 +1347,7 @@ class App(tk.Tk):
         self.controls(render_slots=False)
         self.status.set(f"发现名额 · {slot.date} {slot.time}，正在自动识别验证码并预约")
         booking_client=self.client
+        recovery_daily_limit = self.daily_limit(booking_client)
         test_minutes=self._run_test_minutes
         test_token=None
         from policies import SubmissionGuard
@@ -1375,12 +1417,39 @@ class App(tk.Tk):
             if should_advance:
                 self.advance(generation)
         def perform():
-            nonlocal test_token
+            nonlocal test_token, slot
             if test_minutes is not None and type(booking_client) is Booking:
                 test_token=self.test_cancellations.prepare(booking_client, slot, test_minutes, cancel_event=cancel)
                 self._cancelled_test_submission(cancel)
             with (booking_client.fast_path() if type(booking_client) is Booking else nullcontext()):
-                return booking_client.auto_book(slot, self.solver, cancel)
+                try:
+                    return booking_client.auto_book(slot, self.solver, cancel)
+                except PreSubmitAuthenticationExpired:
+                    # Only a proven pre-submit authentication failure permits recovery.
+                    if type(booking_client) is not Booking or booking_client.slot_state(slot) == 'unknown':raise
+                    check = self.monitor_progress(generation, booking_client, cancel)
+                    def progress(text):
+                        check(text)
+                        if self.run_deadline and self.features.current_time() >= self.run_deadline:
+                            raise Cancelled('预约等待窗口已结束')
+                    progress('正在恢复学校登录…')
+                    self.features.validate_client(booking_client, progress=progress, renew_expired=True)
+                    progress('')
+                    day_state = booking_client.day_state(slot.date)
+                    sport_states = booking_client.sport_locks(slot.date)
+                    locked_times = booking_client.locked_times(slot.date)
+                    if (day_state or 'unknown' in sport_states.values() or 'unknown' in locked_times.values()
+                            or (recovery_daily_limit and sport_states) or slot.time in locked_times):
+                        raise SafeError('登录恢复后发现已有预约或待核对订单，请核对官方记录')
+                    fresh = next((item for item in booking_client.query() if item.key == slot.key), None)
+                    progress('')
+                    if fresh is None or fresh.remaining <= 0:
+                        raise RetryLater('登录恢复后场次已变化，等待重新查询')
+                    slot = fresh
+                    def recovery_gate():
+                        progress('')
+                        return True
+                    return booking_client.auto_book(slot, self.solver, cancel, submit_gate=recovery_gate)
         accepted=self.work(perform, done)
         if not accepted and self._submission_token is token:
             self._submission_token=None

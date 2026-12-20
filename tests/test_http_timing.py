@@ -5,10 +5,34 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
-from xdty_booking.api.client import ApiClient, _retry_after_seconds
+from xdty_booking.api.client import ApiClient, ServerBackoff, _retry_after_seconds
 
 
 class HttpTimingTests(unittest.TestCase):
+    def test_backoff_blocks_all_routes_without_sending_and_expires(self):
+        self.client.session.get = Mock(return_value=self.response(429, {'Retry-After': '12'}))
+        self.client.session.post = Mock(return_value=self.response())
+        with patch('xdty_booking.api.client.time.monotonic', return_value=100):
+            self.client.get('read')
+            with self.assertRaises(ServerBackoff):
+                self.client.post('other')
+        self.client.session.post.assert_not_called()
+        with patch('xdty_booking.api.client.time.monotonic', return_value=113):
+            self.client.post('other')
+        self.client.session.post.assert_called_once()
+
+    def test_generation_changes_only_with_session_and_clock_expires(self):
+        self.client.set_session_token('fixture-one')
+        self.client.set_session_token('fixture-one')
+        self.assertEqual(self.client.session_generation, 1)
+        self.client.set_session_token('fixture-two')
+        self.assertEqual(self.client.session_generation, 2)
+        self.client.server_offset_seconds = 1.5
+        self.client._offset_at = 100
+        with patch('xdty_booking.api.client.time.monotonic', return_value=110):
+            self.assertEqual(self.client.booking_offset(), 1.5)
+        with patch('xdty_booking.api.client.time.monotonic', return_value=221):
+            self.assertEqual(self.client.booking_offset(), 0)
     def setUp(self):
         self.client = ApiClient()
         self.addCleanup(self.client.session.close)
@@ -35,6 +59,7 @@ class HttpTimingTests(unittest.TestCase):
 
     def test_429_keeps_response_and_only_logs_safe_numeric_retry_after(self):
         for header, expected in [('12', '12'), ('private-token\nsecret=abc', 'unknown')]:
+            self.client.retry_not_before = 0
             response = self.response(429, {'Retry-After': header})
             self.client.session.get = Mock(return_value=response)
             with self.assertLogs('fitness', level='INFO') as logs:

@@ -80,7 +80,7 @@ class OrderSyncOptimizationTests(unittest.TestCase):
     def test_batch_http_logging_retains_errors_backoff_and_unrelated_requests(self):
         client = ApiClient('https://synthetic.example')
         client.session.post = Mock(return_value=self.response())
-        with patch('xdty_booking.api.client.logger') as logger:
+        with patch('xdty_booking.api.client.logger') as logger, patch('xdty_booking.api.client.time.monotonic', return_value=100) as clock:
             token = order_query_batch.set({})
             try:
                 client.post('x/orderDetails')
@@ -91,6 +91,11 @@ class OrderSyncOptimizationTests(unittest.TestCase):
                 client.post('x/mySubscribe')
                 logger.warning.assert_called_once()
                 client.session.post.side_effect = TimeoutError()
+                from xdty_booking.api.client import ServerBackoff
+                calls = client.session.post.call_count
+                with self.assertRaises(ServerBackoff): client.post('x/orderDetails')
+                self.assertEqual(client.session.post.call_count, calls)
+                clock.return_value = 106
                 with self.assertRaises(TimeoutError): client.post('x/orderDetails')
                 logger.exception.assert_called_once()
             finally:

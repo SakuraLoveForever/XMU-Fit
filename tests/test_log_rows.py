@@ -16,6 +16,31 @@ class LogRowsTests(unittest.TestCase):
     def row(self, message, level='INFO'):
         return parse_logs('2026-12-18 13:20:41 ' + level + ' ' + message)[0]
 
+    def test_stage_timings_are_chinese_filterable_and_never_booking_success(self):
+        for phase, label in [('query', '查询完成时本轮累计耗时'), ('prepare', '校方预校验与获取验证码执行耗时'),
+                             ('ocr', '本地识别验证码执行耗时'), ('total', '本轮总耗时')]:
+            row = self.row(f'预约阶段耗时 phase={phase} elapsed_ms=1234.5 outcome=success title=私密自定义标题')
+            self.assertEqual((row['module'], row['message'], row['duration'], row['status']),
+                             ('耗时', label, '1.234 s', '已完成'))
+            self.assertNotIn('私密', row['message'])
+        for value, expected in [('retry', '等待中'), ('failed', '失败'), ('unknown', '警告'),
+                                ('cancelled', '已停止'), ('started', '进行中')]:
+            self.assertEqual(self.row(f'预约阶段耗时 phase=total outcome={value} elapsed_ms=3')['status'], expected)
+        self.assertEqual(self.row('预约阶段耗时 phase=unexpected elapsed_ms=12')['message'], '预约阶段计时')
+
+    def test_stage_timestamp_precision_and_redacted_evidence(self):
+        row = parse_logs('2026-12-20 07:00:00.012 INFO 预约阶段耗时 phase=ocr outcome=success elapsed_ms=9.3 token=never-show')[0]
+        self.assertEqual((row['time'], row['duration']), ('07:00:00.012', '9.3 ms'))
+        self.assertNotIn('never-show', row['raw'])
+
+    def test_timing_sport_is_controlled_and_start_delay_is_explicit(self):
+        for sport in ('羽毛球', '乒乓球', '健身房', '网球'):
+            row = self.row(f'预约阶段耗时 phase=query_start sport={sport} outcome=started elapsed_ms=3.5')
+            self.assertEqual(row['message'], sport + ' · 相对计划时间的查询发起偏差')
+            self.assertEqual(row['duration'], '3.5 ms')
+        row = self.row('预约阶段耗时 phase=submit sport=private-123 title=个人任务 elapsed_ms=30 outcome=success')
+        self.assertEqual(row['message'], '提交预约执行耗时')
+
     def test_http_success_is_separate_from_booking_success_and_business_failures(self):
         row = self.row('HTTP method=POST path=public/index.php/index/stadium/addOrder status=200 elapsed_ms=125.3')
         self.assertEqual((row['module'], row['status'], row['http'], row['duration']), ('网络', '请求成功', '200', '125.3 ms'))

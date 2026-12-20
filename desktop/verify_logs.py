@@ -1,74 +1,124 @@
-"""Isolated browser test with synthetic structured logs and no school access."""
+"""Real local log UI with parser-produced fixtures and loopback-only traffic."""
 import json, os, subprocess, sys, tempfile, time
+from datetime import datetime, timedelta
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from urllib.parse import urlsplit
+from playwright.sync_api import sync_playwright, expect
 from verify_web import child
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root/'backend'))
+from log_rows import parse_logs
+
+
+def fixture_rows():
+    messages = [
+        '预约阶段耗时 phase=query elapsed_ms=1500',
+        '预约成功 date=2099-01-01 time=19:30-21:00 elapsed_ms=141',
+        '场次查询成功 count=14 available=0 elapsed_ms=1500 sport=羽毛球 campus=翔安',
+        '预约请求失败 elapsed_ms=1500',
+    ]
+    start = datetime(2026,12,20,13,20)
+    text = '\n'.join(f'{start+timedelta(seconds=i):%Y-%m-%d %H:%M:%S} INFO {messages[i%4]}' for i in range(100))
+    rows = parse_logs(text)
+    assert len(rows) == 100
+    return rows
+
 
 def verify():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        address = Path(folder)/"address"
-        env = dict(os.environ, LOCALAPPDATA=folder, FITNESS_TEST_PATH=str(address), TEMP=folder, TMP=folder)
-        proc = subprocess.Popen([sys.executable,"-B","-X","utf8","-u","-c",child], cwd=root, env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf8")
+        address = Path(folder)/'address'
+        env = dict(os.environ,LOCALAPPDATA=folder,FITNESS_TEST_PATH=str(address),TEMP=folder,TMP=folder)
+        guard = """
+import sys
+def local_only(event,args):
+    if event == 'socket.connect':
+        address = args[1]
+        if isinstance(address,tuple) and address[0] not in ('127.0.0.1','::1','localhost'):
+            raise RuntimeError('Only loopback networking is allowed in log verification')
+sys.addaudithook(local_only)
+"""
+        proc = subprocess.Popen([sys.executable,'-B','-X','utf8','-u','-c',guard+child],cwd=root,env=env,
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf8')
         try:
             for _ in range(180):
-                if address.exists() and address.stat().st_size: break
-                if proc.poll() is not None: raise RuntimeError(proc.stderr.read()[-1000:])
+                if address.exists() and address.stat().st_size:break
+                if proc.poll() is not None:raise RuntimeError(proc.stderr.read()[-1000:])
                 time.sleep(.1)
-            url = address.read_text()
+            url = address.read_text().strip()
+            assert urlsplit(url).hostname == '127.0.0.1'
+            rows = fixture_rows()
+            kinds = dict(all=rows,success=[r for r in rows if r['status']=='预约成功'],error=[r for r in rows if r['status']=='失败'])
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(channel="msedge",headless=True,args=["--no-proxy-server","--disable-background-networking"])
+                browser = pw.chromium.launch(channel='msedge',headless=True,args=['--no-proxy-server','--disable-background-networking'])
                 for width,height in ((1080,800),(660,620),(1440,900)):
-                    ctx = browser.new_context(viewport=dict(width=width,height=height), reduced_motion="reduce")
-                    ctx.route("**/*",lambda route: route.continue_() if route.request.url.startswith(url) else route.abort())
-                    rows=[dict(time=f"13:20:{i%60:02d}.000",module="场次" if i%2 else "预约",status="无余量" if i%2 else "预约成功",message="羽毛球 · 目标时段" if i%2 else "健身房 · 官方确认成功",http="200",duration="1500 ms" if i%2 else "141 ms",interval="5.000 s",raw=f"synthetic {i} · full detail") for i in range(100)]
+                    ctx = browser.new_context(viewport=dict(width=width,height=height),reduced_motion='reduce')
+                    ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url) else route.abort())
                     def mock(route):
                         response=route.fetch()
                         data=response.json()
-                        data.update(log_rows=dict(all=rows,success=rows,error=rows),logs=dict(all="",success="",error=""))
+                        data.update(log_rows=kinds,logs=dict(all='',success='',error=''))
                         route.fulfill(response=response,json=data)
-                    ctx.route(url+"api/request",mock)
+                    ctx.route(url+'api/request',mock)
                     page=ctx.new_page()
                     errors=[]
-                    page.on("pageerror",lambda error:errors.append(str(error)))
+                    page.on('pageerror',lambda error:errors.append(str(error)))
                     page.goto(url)
-                    page.get_by_role("button",name="运行日志",exact=True).click()
-                    output=page.locator(".log-table")
-                    output.wait_for()
-                    assert page.locator(".log-entry").count()==100
-                    assert page.locator(".log-entry").first.get_attribute("data-raw")==rows[0]["raw"]
-                    assert page.locator(".log-entry").last.get_attribute("data-raw")==rows[-1]["raw"]
-                    assert output.evaluate("e=>Math.abs(e.scrollHeight-e.scrollTop-e.clientHeight)<2")
-                    follow=page.get_by_role("switch",name="自动滚动")
-                    follow.uncheck()
-                    output.evaluate("e=>e.scrollTop=120")
+                    page.get_by_role('button',name='运行日志',exact=True).click()
+                    panel=page.get_by_role('region',name='运行日志明细',exact=True)
+                    output=panel.locator('.log-rows')
+                    entries=output.locator('.log-row')
+                    expect(entries).to_have_count(100)
+                    assert entries.evaluate_all('(els)=>els.map(e=>e.dataset.raw)') == [r['raw'] for r in rows]
+                    at_bottom=lambda:output.evaluate('e=>Math.abs(e.scrollHeight-e.scrollTop-e.clientHeight)<2')
+                    assert at_bottom()
+                    follow=panel.get_by_role('switch',name='自动跟随')
+                    follow.focus();follow.press('Space')
+                    expect(follow).not_to_be_checked()
+                    output.evaluate('e=>e.scrollTop=120')
                     page.wait_for_timeout(1100)
-                    assert output.evaluate("e=>e.scrollTop")==120
-                    follow.check()
-                    assert output.evaluate("e=>Math.abs(e.scrollHeight-e.scrollTop-e.clientHeight)<2")
-                    page.locator("summary").last.press("Enter")
-                    page.wait_for_timeout(100)
-                    assert output.evaluate("e=>Math.abs(e.scrollHeight-e.scrollTop-e.clientHeight)<2")
-                    page.locator("summary").last.press("Enter")
+                    assert output.evaluate('e=>e.scrollTop')==120
+                    entries.first.click()
+                    expect(panel.locator('.inspector-raw pre')).to_have_text(rows[0]['raw'])
+                    follow.focus();follow.press('Space')
+                    expect(follow).to_be_checked()
+                    assert at_bottom()
                     follow.uncheck()
-                    output.evaluate("e=>e.scrollTop=0")
-                    page.locator("summary").first.press("Enter")
-                    assert page.locator("details[open] pre").inner_text()==rows[0]["raw"]
-                    page.get_by_label("日志模块",exact=True).select_option("场次")
-                    assert page.locator(".log-entry").count()==50
-                    page.get_by_label("日志状态",exact=True).select_option("预约成功")
-                    assert page.locator(".log-entry").count()==0
-                    page.get_by_label("日志模块",exact=True).select_option("")
-                    assert page.locator(".log-entry").count()==50
-                    page.get_by_label("日志状态",exact=True).select_option("")
-                    page.get_by_label("搜索日志",exact=True).fill("羽毛球")
-                    assert page.locator(".log-entry").count()==50
-                    assert page.evaluate("document.documentElement.scrollWidth===innerWidth")
-                    assert page.locator(".log-duration.log-amber").count()==50
+                    module=panel.get_by_label('日志模块',exact=True)
+                    module.select_option('场次')
+                    expect(entries).to_have_count(25)
+                    search=panel.get_by_label('搜索日志',exact=True)
+                    search.fill('预约成功')
+                    expect(entries).to_have_count(0)
+                    module.focus();module.press('Home');module.press('Enter')
+                    expect(module).to_have_value('')
+                    expect(entries).to_have_count(25)
+                    search.fill('')
+                    expect(entries).to_have_count(100)
+                    search.fill('羽毛球')
+                    expect(entries).to_have_count(25)
+                    search.fill('失败')
+                    expect(entries).to_have_count(25)
+                    search.fill('')
+                    module.select_option('耗时')
+                    phases=[r for r in rows if r['module']=='耗时']
+                    expect(entries).to_have_count(len(phases))
+                    assert entries.locator('.log-message').all_text_contents()==[r['message'] for r in phases]
+                    assert entries.locator('.log-duration').all_text_contents()==[r['duration'] for r in phases]
+                    assert all('查询' in r['message'] and 'phase=' not in r['message'] and r['duration']=='1.5 s' for r in phases)
+                    entries.last.click()
+                    expect(panel.locator('.inspector-raw pre')).to_have_text(phases[-1]['raw'])
+                    for kind,label in (('success','预约成功'),('error','异常'),('all','全部')):
+                        button=panel.get_by_role('button',name=label,exact=True)
+                        button.focus();button.press('Enter')
+                        expect(button).to_have_attribute('aria-pressed','true')
+                        expect(entries).to_have_count(len(kinds[kind]))
+                    expect(entries.locator('.log-duration.log-amber')).to_have_count(75)
+                    assert page.evaluate('document.documentElement.scrollWidth===innerWidth')
+                    assert output.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
                     assert not errors,errors
-                    print(width,height,"PASS table/order/filters/search/raw/keyboard/follow/pause/overflow",flush=True)
+                    print(width,height,'PASS order100/module/status-search/raw/click/keyboard/follow/pause/timing/overflow',flush=True)
+                    ctx.unroute_all(behavior='wait')
                     ctx.close()
                 browser.close()
         finally:
@@ -77,4 +127,5 @@ def verify():
                 try:proc.wait(10)
                 except subprocess.TimeoutExpired:proc.terminate();proc.wait(10)
 
-if __name__ == "__main__":verify()
+
+if __name__=='__main__':verify()

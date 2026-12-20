@@ -13,7 +13,19 @@ import re
 import threading
 from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
-VERSION = '1.1.0'
+def application_version(root=None):
+    """Read source-root or packaged runtime VERSION without trusting free text."""
+    root = Path(root) if root is not None else Path(__file__).resolve().parent.parent
+    try:
+        value = (root / 'VERSION').read_text(encoding='utf-8-sig').strip()
+        if re.fullmatch(r'\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,40})?', value):
+            return value
+    except (OSError, UnicodeError):
+        pass
+    return 'unknown'
+
+
+VERSION = application_version()
 logger = logging.getLogger('fitness')
 logger.setLevel(logging.INFO)
 logger.propagate = False
@@ -39,9 +51,9 @@ LOG_START = re.compile(
     rf'^{_pair}{_pair}-{_pair}-{_pair}[ T](?P<time>{_pair}:{_pair}:{_pair}(?:[.,]\d+)?)'
     r'(?:Z|[+-]\d{2}:\d{2})?\s+(?:(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+)?(?P<message>.*)$'
 )
-_booking_success = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} INFO 预约成功 date=\d{4}-\d{2}-\d{2} time=\d{2}:\d{2}-\d{2}:\d{2}$')
-_keys = r'(?:phpsessid|sid|token|cookie|cookies|authorization|uid|card_id|student_num|student_id|学生号|学号|webhook|secret|password|captcha|验证码|sign)'
-_fields = re.compile(r'([\"\x27]?' + _keys + r'[\"\x27]?\s*[:=]\s*)(?:\"[^\"]*\"|\x27[^\x27]*\x27|[^\s,}\]]+)', re.I)
+_booking_success = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)? INFO 预约成功 date=\d{4}-\d{2}-\d{2} time=\d{2}:\d{2}-\d{2}:\d{2}$')
+_keys = r'(?:phpsessid|sid|token|sendkey|cookie|cookies|authorization|uid|card_id|student_num|student_id|学生号|学号|webhook|secret|password|captcha|验证码|sign)'
+_fields = re.compile(r'([\"\x27]?' + _keys + r'[\"\x27]?\s*[:=]\s*)(?:\"[^\"]*\"|\x27[^\x27]*\x27|(?:\[已隐藏\]|[^\s,}\]])+)', re.I)
 _urls = re.compile(r'https?://[^\s<>\"\x27]+', re.I)
 
 
@@ -57,12 +69,13 @@ def redact(value):
     text = str(value)
     with _lock:
         secrets = sorted(_secrets, key=len, reverse=True)
-    for secret in secrets:
-        text = text.replace(secret, '[已隐藏]')
     def clean_url(match):
         try:
             parts = urlsplit(match.group())
             path = re.sub(r'(/(?:hook|webhook)/).*', r'\1[已隐藏]', parts.path, flags=re.I)
+            host=(parts.hostname or '').lower()
+            if host=='sctapi.ftqq.com' or re.fullmatch(r'[0-9]+\.push\.ft07\.com',host):
+                path='/[已隐藏]'
             return urlunsplit((parts.scheme, parts.hostname or '', path, '', ''))
         except ValueError:
             return '[链接已隐藏]'
@@ -70,7 +83,12 @@ def redact(value):
     text = re.sub(r"b(?:\"[^\"]*\"|'[^']*')", "[二进制内容已隐藏]", text)
     text = _urls.sub(clean_url, text)
     text = re.sub(r"(?i)(\b(?:uid|card_id|student_num|student_id)|学生号|学号)\s*(?:为|是|\s)\s*[A-Za-z0-9_-]+", r"\1 [已隐藏]", text)
-    return _fields.sub(lambda match: match.group(1) + '[已隐藏]', text)
+    # Parse the original structure first. A registered substring must not break
+    # a field or URL before its full sensitive value has been removed.
+    text = _fields.sub(lambda match: match.group(1) + '[已隐藏]', text)
+    for secret in secrets:
+        text = text.replace(secret, '[已隐藏]')
+    return text
 
 
 class RedactingFormatter(logging.Formatter):
@@ -107,7 +125,7 @@ def configure_logging(directory=None, *, max_bytes=1048576, backups=3):
     try:
         folder.mkdir(parents=True, exist_ok=True)
         handler = ResilientFileHandler(_path, maxBytes=max_bytes, backupCount=backups, encoding='utf-8')
-        handler.setFormatter(RedactingFormatter('%(asctime)s %(levelname)s %(message)s', datefmt='%Y-%m-%d %H:%M:%S'))
+        handler.setFormatter(RedactingFormatter('%(asctime)s.%(msecs)03d %(levelname)s %(message)s', datefmt='%Y-%m-%d %H:%M:%S'))
         logger.addHandler(handler)
         _error = ''
         _reader = LogReader(_path, backups)

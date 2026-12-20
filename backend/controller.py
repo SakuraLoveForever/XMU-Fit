@@ -254,8 +254,8 @@ class Bridge:
         settings.update(version=self.update.version, update=self.update.state)
         settings.update(hook_configured=bool(a.hook.get()),secret_configured=bool(a.secret.get()),
             policy_status=f.rule_status.cget('text'),
-            channels={**hub.settings,'token_configured':bool(hub.token),'categories':hub.categories,'events':hub.event_filters,'status':hub.status},
-            reminders={**{k:getattr(f.reminders,k) for k in ('enabled','minutes','desktop','feishu','wechat','system')},'status':f.reminders.status},
+            channels=hub.public_settings(),
+            reminders={**{k:getattr(f.reminders,k) for k in ('enabled','minutes','desktop','feishu','wechat','system','email','serverchan')},'status':f.reminders.status},
             events=dict(f.event_notifier.settings),event_status=f.event_notifier.status,
             identity={'status':f.identity.status.get(),'remember_account':f.identity.remember.get(),'auto_login':f.identity.auto.get()})
         test_state=a.test_cancellations.snapshot(a.test_account())
@@ -575,9 +575,13 @@ class Bridge:
             f.event_notifier.configure(**v)
         elif action=='channels_save':
             v=self.values(request)
-            if any(k not in ('pushplus','windows','sound','token','categories','events') for k in v):raise ValueError('渠道设置格式错误')
+            if any(k not in ('pushplus','windows','email','serverchan','sound','token','smtp','sendkey','categories','events') for k in v):raise ValueError('渠道设置格式错误')
             f.channel_hub.configure(**{**f.channel_hub.settings,**v,'token':v.get('token') or None});f.prepare_channels()
         elif action=='channels_clear_token':f.channel_hub.clear_token()
+        elif action=='notification_clear_credentials':
+            channel=request.get('channel')
+            if channel not in ('email','serverchan'):raise ValueError('未知渠道')
+            f.channel_hub.clear_credentials(channel)
         elif action=='reminders_save':f.reminders.configure(**self.values(request))
         elif action=='identity_save':
             v=self.values(request)
@@ -610,7 +614,7 @@ class Bridge:
         elif action in ('notification_test','notification_retry','notification_clear'):
             channel=request.get('channel')
             from tkinter import messagebox
-            if channel not in ('feishu','pushplus','windows'):raise ValueError('未知渠道')
+            if channel not in ('feishu','pushplus','windows','email','serverchan'):raise ValueError('未知渠道')
             if action=='notification_test':
                 if messagebox.askyesno('测试通知','发送一条真实渠道测试通知？不计入预约成功。',parent=a):
                     f.test_notice() if channel=='feishu' else f.channel_hub.test(channel)

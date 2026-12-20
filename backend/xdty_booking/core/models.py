@@ -78,6 +78,10 @@ class IntervalResponse:
     venue_id: str
     date_list: List[DateItem]
     time_slot_list: List[TimeSlotGroup]
+    is_can_choose: Optional[bool] = None
+    choice_tip: str = ""
+    minimum_people: int = 0
+    personal_num: Optional[int] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "IntervalResponse":
@@ -95,6 +99,15 @@ class IntervalResponse:
                 if isinstance(d, dict):
                     dates.append(DateItem(**d))
 
+        def count(value, default=None):
+            try:
+                if isinstance(value, bool) or not str(value).isdigit():
+                    return default
+                return int(value)
+            except (ValueError, TypeError):
+                return default
+
+        personal = count(body.get('personal_num'), 0) if 'personal_num' in body else None
         groups = []
         raw_groups = body.get("time_slot_list", [])
         if isinstance(raw_groups, list):
@@ -108,6 +121,8 @@ class IntervalResponse:
                         if not isinstance(s, dict):
                             continue
                         try:
+                            if int(s.get('selected', 0) or 0) < 0:
+                                continue
                             slots.append(SlotItem(
                                 column_id=str(s.get("column_id", "")),
                                 date=str(s.get("date", "")),
@@ -116,7 +131,7 @@ class IntervalResponse:
                                 price=float(s["price"]) if s.get("price") not in (None,"") else -1.0,
                                 selected=int(s.get("selected", 0) or 0),
                                 select_type=int(s["select_type"]) if s.get("select_type") not in (None, "") else 1,
-                                max_count=int(s.get("max_count", 0) or 0),
+                                max_count=min(count(s.get('max_count'), 0), personal) if personal is not None else count(s.get('max_count'), 0),
                                 status=str(s.get("status", "")),
                                 is_lock=int(s.get("is_lock", 0) or 0),
                                 lock_reason=str(s.get("lock_reason", "") or "")
@@ -137,7 +152,11 @@ class IntervalResponse:
             info=str(data.get("info", "")),
             venue_id=str(body.get("venue_id", "")),
             date_list=dates,
-            time_slot_list=groups
+            time_slot_list=groups,
+            is_can_choose=(str(body['is_can_choose']) in ('1', 'True')) if 'is_can_choose' in body else None,
+            choice_tip=str(body.get('is_can_choose_tips', '')),
+            minimum_people=count(body.get('venue_appointment_min_num'), 2) if 'venue_appointment_min_num' in body else 0,
+            personal_num=personal,
         )
 
     def find_slot_with_group(

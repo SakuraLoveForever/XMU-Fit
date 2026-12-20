@@ -24,6 +24,27 @@ class DiagnosticTests(unittest.TestCase):
             handler.close()
         diag.logger.addHandler(logging.NullHandler())
 
+    def test_version_reads_source_or_packaged_root_and_rejects_malformed_text(self):
+        self.assertEqual(diag.application_version(), (Path(__file__).resolve().parents[1] / 'VERSION').read_text().strip())
+        self.assertEqual(diag.application_version(self.root), 'unknown')
+        version = self.root / 'VERSION'
+        version.write_text('\ufeff1.2.3-rc.1\n', encoding='utf-8')
+        self.assertEqual(diag.application_version(self.root), '1.2.3-rc.1')
+        version.write_text('1.2.3\nuid=private', encoding='utf-8')
+        self.assertEqual(diag.application_version(self.root), 'unknown')
+
+    def test_millisecond_success_history_accepts_old_and_new_without_timing_duplicates(self):
+        old = '2026-12-20 07:00:01 INFO 预约成功 date=2026-12-21 time=18:00-19:00'
+        new = old.replace('07:00:01', '07:00:01.123')
+        self.assertTrue(diag.is_booking_success(old))
+        self.assertTrue(diag.is_booking_success(new))
+        self.assertFalse(diag.is_booking_success('2026-12-20 07:00:01.123 INFO 预约阶段耗时 phase=total outcome=success elapsed_ms=123'))
+        path = diag.configure_logging(self.root)
+        diag.logger.info('预约阶段耗时 phase=total outcome=success elapsed_ms=123')
+        diag.logger.info('预约成功 date=2026-12-21 time=18:00-19:00')
+        self.assertEqual(len(diag.read_logs()[1].splitlines()), 1)
+        self.assertRegex(path.read_text(encoding='utf-8'), r'\d{2}:\d{2}:\d{2}\.\d{3} INFO')
+
     def test_rotation_is_bounded_and_utf8_readable(self):
         path = diag.configure_logging(self.root, max_bytes=900, backups=3)
         for number in range(200):

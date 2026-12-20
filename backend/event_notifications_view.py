@@ -1,4 +1,4 @@
-"""七类异常事件通知，默认全部关闭。"""
+"""可选异常事件通知，默认全部关闭。"""
 import tkinter as tk
 from tkinter import ttk
 from event_notifications import KINDS
@@ -12,7 +12,7 @@ class EventNotificationsView(ttk.LabelFrame):
             ttk.Checkbutton(self,text=label,variable=var).pack(anchor='w')
         ttk.Button(self,text='保存异常提醒开关',command=self.save).pack(anchor='w',pady=5)
         self.label=ttk.Label(self,text=notifier.status,wraplength=420);self.label.pack(anchor='w')
-        ttk.Label(self,text='每账号/目标日期/事件最多一条；未知送达不重发。\n退出程序后不再发送；接口接收不代表用户已看到。',wraplength=420).pack(anchor='w',pady=5)
+        ttk.Label(self,text='每账号/目标日期/事件最多一条，预检按计划时刻去重；未知送达不重发。\n退出程序后不再发送；接口接收不代表用户已看到。',wraplength=420).pack(anchor='w',pady=5)
         self.timer=self.scheduler.after(1000,self.tick);self.bind('<Destroy>',self.destroyed,add='+')
     def save(self):
         try:self.notifier.configure(**{k:v.get() for k,v in self.values.items()});self.label.config(text=self.notifier.status)

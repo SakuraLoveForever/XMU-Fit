@@ -16,6 +16,15 @@ def _metric(message, field, chinese=''):
 
 
 def _summary(message, module):
+    if module == '耗时':
+        phase = re.search(r'\bphase=([a-z_]+)\b', message)
+        labels = dict(query_start='相对计划时间的查询发起偏差', query='查询完成时本轮累计耗时', prepare='校方预校验与获取验证码执行耗时',
+                      ocr='本地识别验证码执行耗时', solve='本地识别验证码执行耗时', total='本轮总耗时', round='本轮总耗时',
+                      candidate='选定场次时本轮累计耗时', submit='提交预约执行耗时', login='登录检查执行耗时',
+                      reconcile='核对预约记录', warm='准备场馆', captcha_fetch='获取验证码')
+        sport = re.search(r'\bsport=(羽毛球|乒乓球|健身房|网球)(?=\s|$)', message)
+        label = labels.get(phase[1] if phase else '', '预约阶段计时')
+        return (sport[1] + ' · ' if sport else '') + label
     if module == '网络':
         path = re.search(r'\bpath=([^\s?]+)', message)
         if path:
@@ -72,6 +81,8 @@ def _summary(message, module):
 
 
 def _module(message):
+    if message.startswith('预约阶段耗时 '):
+        return '耗时'
     if message.startswith('HTTP') or 'HTTP请求' in message:
         return '网络'
     if '测试' in message or any(w in message for w in ('BOOKED', 'CANCELLED', 'cycles ', 'cancel check')):
@@ -96,6 +107,11 @@ def _module(message):
 
 
 def _status(message, level, module, http):
+    if module == '耗时':
+        outcome = re.search(r'\boutcome=([a-z_]+)\b', message)
+        labels = dict(success='已完成', retry='等待中', failed='失败', unknown='警告',
+                      cancelled='已停止', started='进行中')
+        return labels.get(outcome[1] if outcome else '', '失败' if level in ('ERROR', 'CRITICAL') else '信息')
     if http == '429' or 'rate_limited=True' in message or any(w in message for w in ('请求频繁', '请求受限', '限流', 'BACKOFF')):
         return '限流'
     if module == '网络':

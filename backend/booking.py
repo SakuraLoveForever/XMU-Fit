@@ -32,6 +32,50 @@ class RetryLater(SafeError):
     """明确未成功的暂时失败，可在正常轮询间隔后重试。"""
 
 
+class AuthenticationExpired(SafeError):
+    pass
+
+
+class PreSubmitAuthenticationExpired(AuthenticationExpired):
+    """The school rejected authentication before any order was sent."""
+
+
+class CapacityFull(RetryLater):
+    pass
+
+
+class QualificationError(SafeError):
+    kind = 'qualification'
+
+
+def response_failure(info, fallback):
+    text = str(info)
+    if any(word in text for word in ('登录', '登陆', '认证', 'login', 'session', 'expired')):
+        return PreSubmitAuthenticationExpired('学校登录已失效，需要重新验证')
+    request_frequency = any(word in text for word in (
+        '请求次数', '访问次数', '操作次数', '请求频率', '访问频率', '操作频率'))
+    booking_quota = (any(word in text for word in (
+        '预约次数', '可预约次数', '预约额度', '预约配额', '预约限额', '预约名额', '预约资格'))
+        or re.search(r'(?:每天|每日|当日|今日|本日).*(?:最多|上限|只能预约|限约)', text))
+    if request_frequency and not booking_quota:
+        return RetryLater('学校请求频率暂时受限，请稍后重试')
+    # Account entitlements can use the same "full" wording as court capacity.
+    # They must take precedence over both fallback and a generic retry hint.
+    quota_scope = (any(word in text for word in ('次数', '额度', '配额', '限额', '资格'))
+                   or re.search(r'(?:账号|账户|个人|每人).*(?:名额|上限|限约)', text)
+                   or re.search(r'(?:每天|每日|当日|今日|本日).*(?:最多|上限|只能预约|限约)', text))
+    quota_refused = any(word in text for word in (
+        '已满', '已约满', '不足', '用完', '已尽', '耗尽', '达到', '上限',
+        '超过', '超出', '限制', '最多', '只能', '不允许', '不可', '无法'))
+    if quota_scope and quota_refused:
+        return QualificationError('学校预约额度或资格限制未通过，请在官方小程序核对')
+    if any(word in text for word in ('频繁', '繁忙', '稍后', '维护', '未开放', '暂不开放')):
+        return RetryLater('场馆尚未开放或暂时受限，请稍后重试')
+    if any(word in text for word in ('已约满', '已满', '满员', '被预约', '被占用', '余量不足', '名额不足')):
+        return CapacityFull('目标场次已满或已被占用')
+    return SafeError(fallback)
+
+
 class CaptchaError(RetryLater):
     pass
 
@@ -184,10 +228,14 @@ class Booking:
                 court = self.court
                 result = self.api.get_intervals(self.VENUE, self.STADIUM, int(court["category_id"]), court["user_range"])
             business_result("场次查询业务结果", result)
+            if result.status == -1:
+                raise PreSubmitAuthenticationExpired('学校登录已失效，需要重新验证')
             if result.status != 1:
-                if any(word in str(result.info) for word in ("未开放", "暂不开放", "维护", "频繁", "繁忙", "稍后")):
-                    raise RetryLater("场馆系统尚未开放或暂时受限")
-                raise SafeError("场次查询失败，请检查学校账号是否过期或系统是否开放")
+                raise response_failure(result.info, '场次查询失败，请检查学校账号是否过期或系统是否开放')
+            if result.is_can_choose is False:
+                raise response_failure(result.choice_tip, '学校当前不允许选场，请在官方小程序核对预约资格')
+            if result.minimum_people > 1:
+                raise SafeError('该场馆要求添加同行人员，请在官方小程序预约')
             if str(result.venue_id) != court["venue_id"]:
                 raise SafeError("返回场馆与当前选择不一致")
             slots = []
@@ -225,6 +273,7 @@ class Booking:
                     keys.add(slot.key)
                     slots.append(slot)
             if any_court and not exact:
+                self._candidate_slots = tuple(slots)
                 grouped = {}
                 for slot in slots:
                     grouped.setdefault((slot.date, slot.time), []).append(slot)
@@ -238,6 +287,9 @@ class Booking:
                         self._court_rotation[key] = index + 1
                 slots = chosen
             logger.info("场次查询成功 count=%s available=%s elapsed_ms=%.1f sport=%s campus=%s%s", len(slots), sum(s.remaining > 0 for s in slots), (time.perf_counter()-started)*1000, self.court["project_name"], self.court["campus"], (" interval_ms=%.1f" % poll_interval_ms.get()) if poll_interval_ms.get() is not None else "")
+            self._query_at = time.monotonic()
+            self._query_generation = self.client.session_generation
+            self._query_scope = (self.STADIUM, self.VENUE)
             return slots
         except SafeError:
             logger.warning("场次查询未成功 elapsed_ms=%.1f", (time.perf_counter()-started)*1000)
@@ -257,14 +309,41 @@ class Booking:
         finally:
             self._tls.recheck = previous
 
-    def warm_hot_path(self):
+    def warm_hot_path(self, *, qualification=False, deadline=None, query_only=False):
         """Pre-warm UID, stadium session context, and TLS keep-alive before drop time."""
         try:
-            self.api.warm_context(self.STADIUM)
+            if not query_only or self.api.can_query_without_warm(self.STADIUM) is not True:
+                self.api.warm_context(self.STADIUM)
         except Exception:
             logger.debug("开抢前会话预热跳过（非致命）", exc_info=True)
+        if qualification and (deadline is None or deadline - time.monotonic() >= 10):
+            try:
+                config = self.api.get_venue_config(self.STADIUM, self.VENUE, int(self.court['category_id']))
+                info = config.get('data', {}).get('info', {})
+                if config.get('status') == 1 and isinstance(info, dict):
+                    if info.get('isCanAppoint') in (False, 0, '0'):
+                        error = response_failure(info.get('isCanAppointMsg', ''), '学校当前不允许预约，请在官方小程序核对预约资格')
+                        if isinstance(error, RetryLater) or isinstance(error, AuthenticationExpired):
+                            raise error
+                        self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), str(error))
+                        raise QualificationError(str(error))
+                    if info.get('needRemark') in (1, '1'):
+                        self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), '场馆要求填写预约备注，请在官方小程序预约')
+                        raise QualificationError(self.api._qualification[-1])
+                    if info.get('verify_phone') in (True, 1, '1') and not info.get('phone'):
+                        self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), '场馆要求验证手机号，请在官方小程序完成')
+                        raise QualificationError(self.api._qualification[-1])
+                    self.api._qualification = None
+            except SafeError:
+                raise
+            except Exception:
+                logger.debug('场馆资格准备暂不可用', exc_info=True)
 
     def _validate_local_slot(self, slot):
+        if (hasattr(self, '_query_at') and (time.monotonic() - self._query_at > 5
+                or self._query_generation != self.client.session_generation
+                or self._query_scope != (self.STADIUM, self.VENUE))):
+            return self._fresh(slot)
         any_court = badminton_mode(self.court) == "time"
         area_ids = {str(value) for value in json.loads(self.court["user_range"])} if any_court else {self.court["area_id"]}
         if slot.stadium_id and ((slot.stadium_id, slot.venue_id, slot.category_id) != (
@@ -460,6 +539,17 @@ class Booking:
     def prepare(self, slot, *, recheck=None):
         do_recheck = getattr(self._tls, "recheck", True) if recheck is None else recheck
         with self._lock:
+            qualification = getattr(self.api, '_qualification', None)
+            if (isinstance(qualification, tuple) and qualification[:3] == (self.STADIUM, self.VENUE, self.client.session_generation)
+                    and time.monotonic() - qualification[3] < 120):
+                raise QualificationError(qualification[-1])
+            # Submission activates the exact scope even if its query reused it.
+            from xdty_booking.api.endpoints import XdtyApi
+            if isinstance(self.api, XdtyApi):
+                try:
+                    self.api.warm_context(self.STADIUM)
+                except Exception:
+                    raise RetryLater('学校场馆会话准备暂未完成') from None
             self._prepared = None
             try:
                 self._check_day(slot)
@@ -470,11 +560,11 @@ class Booking:
                 logger.info("预约预校验 date=%s time=%s", slot.date, slot.time)
                 result = self.api.choose_verify(self.STADIUM, self.VENUE, selected)
                 business_result("预约预校验完成", result)
+                if isinstance(result, dict) and result.get('status') == -1:
+                    raise PreSubmitAuthenticationExpired('学校登录已失效，需要重新验证')
                 if not isinstance(result, dict) or result.get("status") != 1:
                     info = str(result.get("info", "")) if isinstance(result, dict) else ""
-                    if any(word in info for word in ("已满", "满员", "超额", "频繁", "未开放", "暂不开放", "维护", "被预约", "被占用", "余量不足", "名额不足", "繁忙", "稍后")):
-                        raise RetryLater("场次已满、尚未开放或暂时受限")
-                    raise SafeError("学校预约预校验未通过，请在官方小程序核对预约资格和场次")
+                    raise response_failure(info, '学校预约预校验未通过，请在官方小程序核对预约资格和场次')
                 image = self.api.get_captcha()
                 if not isinstance(image, bytes) or not image or len(image) > 2_000_000:
                     raise SafeError("验证码获取失败")
@@ -534,6 +624,9 @@ class Booking:
                 logger.exception("预约提交结果未知，已保留防重记录")
                 raise SafeError("预约提交结果未知，请先在官方预约记录核对，程序不会重复提交") from None
             known = isinstance(result, dict) and not any(result.get(k) for k in ('outcome_unknown','duplicate','in_progress')) and result.get('status') in (0,1,-1)
+            sport_name = {'2':'乒乓球','3':'羽毛球','8':'健身房','9':'网球'}.get(self.court['category_id'], '其他')
+            outcome = ('success' if result.get('status') == 1 else 'failed') if known else 'unknown'
+            logger.info('预约阶段耗时 phase=submit outcome=%s sport=%s elapsed_ms=%.1f', outcome, sport_name, (time.perf_counter()-submit_started)*1000)
             captcha_ok = (True if result.get('status') == 1 else (False if '验证码' in str(result.get('info','')) else None)) if known else None
             self._observe(event_id=attempt_id,kind='submit',elapsed_ms=(time.perf_counter()-submit_started)*1000,captcha_ok=captcha_ok)
             business_result("预约提交业务结果", result)
@@ -550,9 +643,10 @@ class Booking:
                 info = str(result.get("info", ""))
                 if "验证码" in info:
                     raise CaptchaRejected("学校未接受本次验证码，正在重新识别")
-                if any(word in info for word in ("已满", "满员", "超额", "频繁", "被预约", "被占用", "余量不足", "名额不足", "繁忙", "稍后")):
-                    raise RetryLater("场次已满或请求受限")
-                raise SafeError("学校拒绝了本次预约，请核对预约资格或重新登录")
+                error = response_failure(info, '学校拒绝了本次预约，请核对预约资格或重新登录')
+                if isinstance(error, AuthenticationExpired):
+                    raise SafeError('学校拒绝了本次预约，请核对预约资格或重新登录')
+                raise error
             object.__setattr__(slot, "_confirmed", True)
             if isinstance(result.get("data"),dict):
                 object.__setattr__(slot, "confirmed_id", str(result["data"].get("order_id") or ""))
@@ -691,10 +785,21 @@ class Booking:
             logger.info('应用内取消防重已清理 date=%s time=%s', day, tm)
             return True
 
-    def reconcile_monitor(self, progress=None, target_days=None, *, scope_current_sport=False, recent_order_limit=None):
+    def reconcile_monitor(self, progress=None, target_days=None, *, scope_current_sport=False, recent_order_limit=None, queue_courts=None, first_page=None):
         """Check all pages, expanding history only for locks relevant to target_days."""
         from orders import fetch_orders
         days = None if target_days is None else tuple(sorted({str(day) for day in target_days if day}))
+        scopes = None
+        if queue_courts is not None:
+            scopes = set()
+            for court in queue_courts:
+                try:
+                    values = tuple(str(court[k]) for k in ('stadium_id', 'venue_id', 'category_id'))
+                    if not all(v.isdigit() and int(v) > 0 for v in values):raise ValueError()
+                except (KeyError, TypeError, ValueError):
+                    raise SafeError('队列场馆范围无效，请重新选择') from None
+                scopes.add(values)
+            if not scopes:raise SafeError('队列没有可核对的场馆')
         with self._lock:
             with self._db() as db:
                 if days is not None and not days:
@@ -721,13 +826,16 @@ class Booking:
                     if self.multi:
                         if scope_current_sport:
                             slot_day = day_clause.replace(" day ", " s.day ") if day_clause else ""
+                            covered = scopes if scopes is not None else {(str(self.STADIUM), str(self.VENUE), self.court['category_id'])}
+                            conditions = ' OR '.join('(s.stadium=? AND s.venue=?) OR COALESCE(o.category,v.category)=?' for _ in covered)
+                            params = tuple(value for scope in sorted(covered) for value in scope)
                             locked_ids.update(row[0] for row in db.execute(
                                 "SELECT s.order_id FROM order_slots s "
                                 "LEFT JOIN sport_venues v ON v.stadium=s.stadium AND v.venue=s.venue "
                                 "LEFT JOIN sport_orders o ON o.account=s.account AND o.order_id=s.order_id "
                                 "WHERE s.account=? AND s.order_id<>''" + slot_day +
-                                " AND ((s.stadium=? AND s.venue=?) OR COALESCE(o.category,v.category)=?)",
-                                (self.account, *day_params, str(self.STADIUM), str(self.VENUE), self.court["category_id"])))
+                                " AND (" + conditions + ")",
+                                (self.account, *day_params, *params)))
                         else:
                             locked_ids.update(row[0] for row in db.execute(
                                 "SELECT order_id FROM order_slots WHERE account=? AND order_id<>''" + day_clause,
@@ -737,6 +845,8 @@ class Booking:
                             "SELECT order_id FROM order_unattributed WHERE account=? AND order_id<>''" + day_clause,
                             (self.account, *day_params)))
             fetch_kwargs = dict(monitor_ids=locked_ids, progress=progress)
+            if first_page is not None:
+                fetch_kwargs['first_page'] = first_page
             if recent_order_limit is not None:
                 fetch_kwargs.update(recent_order_limit=recent_order_limit, target_days=days)
             snapshot = fetch_orders(self.api, **fetch_kwargs)
@@ -947,10 +1057,15 @@ class Booking:
         for attempt in range(3):
             logger.info("自动验证码处理 attempt=%s", attempt+1)
             self._cancelled(cancel_event)
+            phase_at = time.perf_counter()
             image = self.prepare(slot, recheck=recheck)
+            sport = {'2':'乒乓球','3':'羽毛球','8':'健身房','9':'网球'}.get(self.court['category_id'], '其他')
+            logger.info('预约阶段耗时 phase=prepare outcome=success sport=%s elapsed_ms=%.1f', sport, (time.perf_counter() - phase_at) * 1000)
             self._cancelled(cancel_event)
             try:
+                phase_at = time.perf_counter()
                 code = solver.solve(image)
+                logger.info('预约阶段耗时 phase=ocr outcome=success sport=%s elapsed_ms=%.1f', sport, (time.perf_counter() - phase_at) * 1000)
                 if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]{4}", code):
                     raise CaptchaError("验证码未识别出四位有效字符")
                 self._cancelled(cancel_event)

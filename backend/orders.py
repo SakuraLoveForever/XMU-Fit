@@ -15,6 +15,24 @@ _history_cache_lock = threading.Lock()
 _HISTORY_CACHE_LIMIT = 512
 _HISTORY_CACHE_TTL = 300
 
+class ValidatedFirstPage:
+    """One-use response retained by the same authentication check and HTTP session."""
+    def __init__(self, api, response, uid):
+        from copy import deepcopy
+        self.api, self.client = api, api.client
+        self.generation = getattr(self.client, 'session_generation', None)
+        self.uid, self.created = str(uid), time.monotonic()
+        self.response = deepcopy(response)
+
+    def take(self, api):
+        response, self.response = self.response, None
+        if (api is not self.api or api.client is not self.client
+                or getattr(api.client, 'session_generation', None) != self.generation
+                or str(getattr(api, '_uid', '')) != self.uid
+                or not 0 <= time.monotonic() - self.created <= 10):
+            return None
+        return response
+
 def _history_key(api, raw):
     uid = getattr(api, "_uid", None)
     if not isinstance(uid, (str, int)) or not uid:
@@ -149,7 +167,7 @@ def _whole_cancelled(raw, payload):
                 for key in ('order_id','order_num')))
 
 
-def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None, active_only=False, use_history_cache=False, saved_history=None, reuse_saved=False, unlock_ids=(), target_order_id=None, recent_order_limit=None, target_date=None, target_days=None):
+def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None, active_only=False, use_history_cache=False, saved_history=None, reuse_saved=False, unlock_ids=(), target_order_id=None, recent_order_limit=None, target_date=None, target_days=None, first_page=None):
     if recent_order_limit is not None and (type(recent_order_limit) is not int or recent_order_limit < 1):
         raise ValueError('最近预约检查条数须为正整数')
     metrics = dict(list_requests=0, cache_hits=0, detail_requests=0, count=0)
@@ -160,7 +178,7 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
         snapshot = _fetch_orders(api, max_pages=max_pages, monitor_ids=monitor_ids, progress=progress,
                                  on_records=on_records, active_only=active_only, use_history_cache=use_history_cache,
                                  saved_history=saved_history, reuse_saved=reuse_saved, unlock_ids=unlock_ids,
-                                 metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date, target_days=target_days)
+                                 metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date, target_days=target_days, first_page=first_page)
         if (snapshot.complete and snapshot.history_omitted and reuse_saved and unlock_ids
                 and any(row.state == 'cancelled' and row.order_id in unlock_ids for row in snapshot.records)):
             # Some servers report a partly cancelled order as active in the list.
@@ -181,7 +199,7 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
 
 
 def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_only, use_history_cache,
-                  saved_history, reuse_saved, unlock_ids, metrics, target_order_id=None, recent_order_limit=None, target_date=None, target_days=None):
+                  saved_history, reuse_saved, unlock_ids, metrics, target_order_id=None, recent_order_limit=None, target_date=None, target_days=None, first_page=None):
     """Exhaust pagination. Live projections omit history, display may cache terminal rows.
 
     use_history_cache is for views that already prohibit unlocks. A cached
@@ -195,12 +213,16 @@ def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_o
     focus_days = {str(day) for day in (target_days or ()) if day}
     used_cache = False
     saved_updates = {}
+    first_response = first_page.take(api) if isinstance(first_page, ValidatedFirstPage) else None
     for page in range(1, max_pages + 1):
         if progress:
             progress(f"正在核对官方预约 · 第 {page} 页")
         try:
-            metrics['list_requests'] += 1
-            response = api.my_subscribe(page=page)
+            if page == 1 and first_response is not None:
+                response = first_response
+            else:
+                metrics['list_requests'] += 1
+                response = api.my_subscribe(page=page)
         except Exception:
             raise OrdersError('offline', '官方预约查询网络异常；未解除任何防重') from None
         if not isinstance(response, dict) or response.get('status') != 1:
@@ -213,6 +235,10 @@ def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_o
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             logger.warning('订单列表响应格式异常 page=%s', page)
             raise OrdersError('data', '官方预约列表格式异常')
+        expected_uid = getattr(api, '_uid', None)
+        if isinstance(expected_uid, (str, int)) and expected_uid:
+            if any(str(row['uid']) != str(expected_uid) for row in rows if row.get('uid')):
+                raise OrdersError('expired', '预约列表账号变化，请重新认证')
         if not rows:
             break
         fingerprint = repr(rows)

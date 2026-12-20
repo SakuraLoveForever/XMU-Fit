@@ -40,13 +40,16 @@ class ReminderService:
         self.clock=clock or (lambda:datetime.now(BJ));self._source_booking=None;self._source_account=''
 
         self.events=queue.Queue(maxsize=100);self.status='提醒关闭；退出程序后不会提醒';self.sender=feishu_sender;self.extra_sender=extra_sender;self.channel_enabled=channel_enabled
-        self.enabled=False;self.minutes=30;self.desktop=True;self.feishu=False;self.wechat=False;self.system=False
+        self.enabled=False;self.minutes=30;self.desktop=True;self.feishu=False;self.wechat=False;self.system=False;self.email=False;self.serverchan=False
         with self._db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS reminders (account TEXT,identity TEXT,channel TEXT,state TEXT,created REAL,PRIMARY KEY(account,identity,channel))')
             db.execute('CREATE TABLE IF NOT EXISTS reminder_settings (id INTEGER PRIMARY KEY,enabled INTEGER,minutes INTEGER,desktop INTEGER,feishu INTEGER)')
             db.execute('CREATE TABLE IF NOT EXISTS reminder_extra_settings (id INTEGER PRIMARY KEY,wechat INTEGER,system INTEGER)')
-            extra=db.execute('SELECT wechat,system FROM reminder_extra_settings WHERE id=1').fetchone()
-            if extra:self.wechat,self.system=bool(extra[0]),bool(extra[1])
+            columns={r[1] for r in db.execute('PRAGMA table_info(reminder_extra_settings)')}
+            for name in ('email','serverchan'):
+                if name not in columns:db.execute('ALTER TABLE reminder_extra_settings ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0')
+            extra=db.execute('SELECT wechat,system,email,serverchan FROM reminder_extra_settings WHERE id=1').fetchone()
+            if extra:self.wechat,self.system,self.email,self.serverchan=map(bool,extra)
             row=db.execute('SELECT enabled,minutes,desktop,feishu FROM reminder_settings WHERE id=1').fetchone()
             if row:self.enabled,self.minutes,self.desktop,self.feishu=bool(row[0]),row[1],bool(row[2]),bool(row[3])
 
@@ -57,16 +60,16 @@ class ReminderService:
             with db:yield db
         finally:db.close()
 
-    def configure(self,enabled,minutes=30,desktop=True,feishu=False,*,wechat=False,system=False):
+    def configure(self,enabled,minutes=30,desktop=True,feishu=False,*,wechat=False,system=False,email=False,serverchan=False):
         minutes=int(minutes)
         if not 1<=minutes<=1440:raise ValueError('提醒提前量需为1–1440分钟')
-        if enabled and not (desktop or feishu or wechat or system):raise ValueError('请选择至少一个提醒渠道')
+        if enabled and not (desktop or feishu or wechat or system or email or serverchan):raise ValueError('请选择至少一个提醒渠道')
         with self.lock:
             self.enabled,self.minutes,self.desktop,self.feishu=bool(enabled),minutes,bool(desktop),bool(feishu)
-            self.wechat,self.system=bool(wechat),bool(system)
+            self.wechat,self.system,self.email,self.serverchan=map(bool,(wechat,system,email,serverchan))
             with self._db() as db:
                 db.execute('INSERT OR REPLACE INTO reminder_settings VALUES (1,?,?,?,?)',(int(enabled),minutes,int(desktop),int(feishu)))
-                db.execute('INSERT OR REPLACE INTO reminder_extra_settings VALUES (1,?,?)',(int(wechat),int(system)))
+                db.execute('INSERT OR REPLACE INTO reminder_extra_settings (id,wechat,system,email,serverchan) VALUES (1,?,?,?,?)',tuple(map(int,(wechat,system,email,serverchan))))
         self.status='提醒已启用；仅在本程序运行时检查' if enabled else '提醒已关闭；不再发出新请求，已发在途请求无法撤回'
 
     def _channel_allowed(self,channel):
@@ -114,9 +117,9 @@ class ReminderService:
             # Persisted switches also protect a restarted outbox from old service preferences.
             with self._db() as db:
                 row=db.execute('SELECT enabled,minutes,desktop,feishu FROM reminder_settings WHERE id=1').fetchone()
-                extra=db.execute('SELECT wechat,system FROM reminder_extra_settings WHERE id=1').fetchone()
+                extra=db.execute('SELECT wechat,system,email,serverchan FROM reminder_extra_settings WHERE id=1').fetchone()
             if not row or not row[0]:return 'disabled'
-            flags=dict(desktop=bool(row[2]),feishu=bool(row[3]),wechat=bool(extra and extra[0]),system=bool(extra and extra[1]))
+            flags=dict(desktop=bool(row[2]),feishu=bool(row[3]),wechat=bool(extra and extra[0]),system=bool(extra and extra[1]),email=bool(extra and extra[2]),serverchan=bool(extra and extra[3]))
             if not flags.get(channel,False):return 'disabled'
             book=self.booking_factory() if self.booking_factory else self._source_booking
             if book is None:return 'disabled'
@@ -173,11 +176,11 @@ class ReminderService:
                 if not 0<delta<=self.minutes*60:continue
                 identity=hashlib.sha256((order.order_id+'|'+order.date+'|'+order.time).encode()).hexdigest()
                 text=f'厦大体育健身提醒\n{order.date} {order.time}\n翔安校区健身房\n请以官方记录为准。'
-                for channel,enabled in (('desktop',self.desktop),('feishu',self.feishu),('wechat',self.wechat),('system',self.system)):
+                for channel,enabled in (('desktop',self.desktop),('feishu',self.feishu),('wechat',self.wechat),('system',self.system),('email',self.email),('serverchan',self.serverchan)):
                     if not enabled or self.closed.is_set() or not self.enabled or not self._channel_allowed(channel):continue
                     metadata=self.metadata_for(order,booking.account)
                     if self.delivery_guard(metadata,channel,current+timedelta(seconds=time.monotonic()-check_began))!='allow':continue
-                    if channel in ('wechat','system') and self.extra_sender is None:
+                    if channel in ('wechat','system','email','serverchan') and self.extra_sender is None:
                         self.status='新提醒渠道尚未连接，请检查通知设置';continue
                     with self._db() as db:
                         row=db.execute('SELECT state FROM reminders WHERE account=? AND identity=? AND channel=?',(booking.account,identity,channel)).fetchone()

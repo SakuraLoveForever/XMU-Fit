@@ -7,9 +7,18 @@ import threading
 from contextlib import contextmanager
 from typing import Dict, Any, Optional, List, Tuple
 from xdty_booking.api.client import ApiClient
+from xdty_booking.api.client import ServerBackoff
+from requests import HTTPError
 from xdty_booking.core.models import IntervalResponse
 
 from diagnostics import logger
+
+
+def _read_json(response):
+    status = response.status_code
+    if isinstance(status, int) and status >= 400:
+        raise HTTPError('学校接口暂不可用')
+    return response.json()
 
 # 单进程全局锁；若需要多进程同时下单，改由服务端幂等键协调。
 _order_lock = threading.Lock()
@@ -198,16 +207,30 @@ class XdtyApi:
 
     def get_stadium_details(self, stadium_id: int) -> Dict[str, Any]:
         """获取场馆详细信息并初始化服务端 Session 的场馆上下文"""
-        resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id})
-        data = resp.json()
+        self._warmed_stadium = None
+        self._warmed_generation = None
+        resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id}, timeout=(2, 3))
+        data = _read_json(resp)
         self._warmed_stadium = stadium_id if isinstance(data, dict) and data.get("status") == 1 else None
+        self._warmed_generation = self.client.session_generation
+        if self._warmed_stadium is not None:
+            if not hasattr(self, '_known_contexts'):
+                self._known_contexts = set()
+            self._known_contexts.add((stadium_id, self.client.session_generation))
         return data
+
+    def can_query_without_warm(self, stadium_id):
+        if getattr(self, '_requires_context_generation', None) == self.client.session_generation:
+            return self._warmed_stadium == stadium_id and self._warmed_generation == self.client.session_generation
+        return (stadium_id, self.client.session_generation) in getattr(self, '_known_contexts', ())
 
     def warm_context(self, stadium_id: int) -> None:
         """Pre-cache UID and stadium session context while warming TLS keep-alive."""
         self.get_uid()
-        if self._warmed_stadium != stadium_id:
-            self.get_stadium_details(stadium_id)
+        if self._warmed_stadium != stadium_id or getattr(self, '_warmed_generation', None) != self.client.session_generation:
+            details = self.get_stadium_details(stadium_id)
+            if not isinstance(details, dict) or details.get('status') != 1:
+                raise HTTPError('学校场馆会话准备暂未完成')
 
     def get_intervals(self, venue_id: int, stadium_id: int, category_id: int = 8, user_range: str = "[67]") -> IntervalResponse:
         """查询场馆各日期和时段空余场次与 interval_id"""
@@ -221,13 +244,16 @@ class XdtyApi:
             },
             timeout=(3, 5),
         )
-        res_json = resp.json()
+        res_json = _read_json(resp)
         # 若服务端 Session 尚未初始化该场馆上下文导致“参数错误”，自动补调 getStadiumDetails 激活上下文并重试
         if isinstance(res_json, dict) and res_json.get("status") == 0 and "参数错误" in str(res_json.get("info", "")):
+            self._requires_context_generation = self.client.session_generation
             logger.info(f"getInterval 提示参数错误，自动调用 getStadiumDetails({stadium_id}) 激活服务端会话上下文并重试...")
             self._warmed_stadium = None
             try:
                 details = self.get_stadium_details(stadium_id)
+                if not isinstance(details, dict) or details.get('status') != 1:
+                    raise HTTPError('学校场馆会话准备暂未完成')
                 data = details.get("data") if isinstance(details, dict) else None
                 ur = data.get("user_range") if isinstance(data, dict) else None
                 actual_user_range = ur if ur else user_range
@@ -241,9 +267,10 @@ class XdtyApi:
                     },
                     timeout=(3, 5),
                 )
-                return IntervalResponse.from_dict(retry_resp.json())
-            except Exception as e:
-                logger.warning(f"自动激活场馆上下文异常: {e}")
+                return IntervalResponse.from_dict(_read_json(retry_resp))
+            except Exception:
+                logger.warning('自动激活场馆上下文暂未完成')
+                raise
 
         return IntervalResponse.from_dict(res_json)
 
@@ -258,21 +285,21 @@ class XdtyApi:
         }
         if ids:
             data["ids"] = ids
-        return self.client.post(
+        return _read_json(self.client.post(
             "public/index.php/index/stadium/chooseVerify",
             data=data
-        ).json()
+        ))
 
     def get_venue_config(self, stadium_id: int, venue_id: int, category_id: int = 8) -> Dict[str, Any]:
         """获取场馆预约配置 (needRemark, isCanAppoint, verify_phone 等)"""
-        return self.client.post(
+        return _read_json(self.client.post(
             "public/index.php/index/Stadium/getVenueConfig",
             data={
                 "stadium_id": stadium_id,
                 "venue_id": venue_id,
                 "category_id": category_id
-            }
-        ).json()
+            }, timeout=(2, 3)
+        ))
 
     def get_captcha(self, uid: Optional[str] = None) -> bytes:
         """
@@ -356,8 +383,10 @@ class XdtyApi:
             try:
                 resp = self.client.post("public/index.php/index/Stadium/addOrder", data=data)
                 result = resp.json()
-                if resp.status_code >= 500 or not isinstance(result, dict):
+                if resp.status_code >= 400 or not isinstance(result, dict):
                     raise ValueError("无法确认服务端是否已处理预约")
+            except ServerBackoff:
+                return {'status': 0, 'info': '学校服务繁忙，请稍后重试'}
             except Exception as e:
                 logger.error("预约提交结果无法确认: %s", type(e).__name__)
                 if key:

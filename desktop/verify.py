@@ -12,7 +12,9 @@ def run(scale):
     with tempfile.TemporaryDirectory(prefix="xmu-layout-",ignore_cleanup_errors=True) as folder:
         opts = '--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows'
         if scale != '1':
-            opts += ' --force-device-scale-factor='+scale+' --force-prefers-reduced-motion'
+            # --verify applies zoom and window sizing in the native launcher.
+            # A device-scale override would apply the requested scale twice.
+            opts += ' --force-prefers-reduced-motion'
         env = dict(os.environ,LOCALAPPDATA=folder, TEMP=folder,TMP=folder,
                    WEBVIEW2_USER_DATA_FOLDER=str(Path(folder)/'browser'),
                    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=opts)

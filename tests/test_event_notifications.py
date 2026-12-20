@@ -117,7 +117,7 @@ class EventNotificationTests(unittest.TestCase):
         root=tk.Tk();root.withdraw()
         try:
             view=EventNotificationsView(root,self.service);view.pack();root.update_idletasks()
-            self.assertEqual(len(view.values),7);self.assertFalse(any(v.get() for v in view.values.values()))
+            self.assertEqual(len(view.values),len(KINDS));self.assertFalse(any(v.get() for v in view.values.values()))
             view.values['login_expired'].set(True);view.save();self.assertTrue(self.service.settings['login_expired'])
             view.destroy();root.update_idletasks();del view;__import__('gc').collect()
         finally:root.destroy()

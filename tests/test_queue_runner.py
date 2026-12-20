@@ -107,7 +107,6 @@ class QueueRunnerTests(unittest.TestCase):
         group = self.api.get_intervals.return_value.time_slot_list[0]
         group.slots[1].price = 0
         self.api.add_order.side_effect = [{"status": 0, "info": "已满"}, {"status": 1}]
-        self.attempt("retry")
         self.attempt("success")
         self.assertEqual([c.kwargs["area_id"] for c in self.api.add_order.call_args_list], ["23", "24"])
 
@@ -260,7 +259,11 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertEqual(client.post.call_count, 2)
         # Failed response resets warmed stadium so next call retries.
         client.post.return_value.json.return_value = {"status": 0}
-        api.warm_context(16)
+        from requests import HTTPError
+        with self.assertRaises(HTTPError):
+            api.warm_context(16)
         self.assertEqual(client.post.call_count, 3)
-        api.warm_context(16)
+        self.assertIsNone(api._warmed_stadium)
+        with self.assertRaises(HTTPError):
+            api.warm_context(16)
         self.assertEqual(client.post.call_count, 4)

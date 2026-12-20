@@ -16,11 +16,13 @@ Python 子进程 stdin/stdout 为 UTF-8 JSONL。每行请求 `{ "action": "snaps
 - `orders_refresh`，`orders_filter` 带 `kind` 为 `有效预约/历史预约/全部记录`，`orders_page` 带 `amount`。orders 为 `{status,kind,page,total,records,loading,cancel_message}`，records 为当前页安全字段 `date,week,time,campus,venue,status,details,cancel_key`。免费有效订单可二次确认后取消。
 - `stats_refresh` 带 `days` 7 或30，`stats_retention` 带 `days`，`stats_clear` 原生确认。stats 为 `{text,days,retention}`。
 - `settings_save` 带 `values`，键 `notifications,prewarm,stats_enabled,continuous,tomorrow_first,shared_times,auto_resume,ordered,cutoff,activated`。settings 同名键及 `hook_configured,secret_configured,channels,reminders,identity`。常规快照不返回 `hook/secret` 明文，空值保留，显式 `clear_hook/clear_secret` 才清除。
-- `channels_save` 带 `values` 的 `pushplus,windows,sound,token?,categories?,events?`，token 空值保留。`channels_clear_token`。不自动触发测试发送。
-- `reminders_save` 带 `values` 的 `enabled,minutes,desktop,feishu,wechat,system`。
+- `channels_save` 可传 `pushplus,windows,sound,email,serverchan,token,smtp,sendkey,categories,events`。SMTP 配置含 `host,port,security,username,sender,recipient,password`，安全模式限 `ssl` 或 `starttls`。空凭据保留已存值，修改邮件连接或地址需重新填写授权码。快照只返回非密码配置及 `token_configured,smtp_password_configured,sendkey_configured`。新凭据不支持明文回显。保存配置不会发送测试消息。
+- `channels_clear_token` 停用 PushPlus 并清除令牌。`notification_clear_credentials` 带 `channel` 为 `email` 或 `serverchan`，仅停用并清除对应凭据。
+- `settings.channels.categories` 以 `booking_success,events,fitness_reminder,preflight_failed` 为分类，分别包含 `pushplus,windows,email,serverchan` 的开关。`preflight_failed` 独立于 `events`，按账号、入场日、开抢时刻和渠道防重。
+- `reminders_save` 带 `values` 的 `enabled,minutes,desktop,feishu,wechat,system,email,serverchan`。
 - `identity_save` 带 `values` 的 `account,remember_account,auto_login`，账号备注只写不读。`identity_clear` 原生确认。
 - `runtime_save` 带 `values` 的 `auto_book_on_launch,close_to_tray,startup,minimized,prevent_sleep`。启动预约默认开启，缺失时采用默认值，显式 false 保留，独立于 Windows 自启。
-- `events_save` 带 `values` 的七类飞书异常事件布尔值，对应 `settings.events`。`notification_test/notification_retry/notification_clear` 带 `channel` 为 `feishu/pushplus/windows`，原生确认。`diagnostics` 打开学校连接诊断，`identity_official` 打开学校认证窗口。扫码和网页认证完成后轮询 `snapshot`，以 `account` 和 `settings.identity.status` 显示登录结果，无需补发 `validate_login`。
+- `events_save` 带 `values` 的飞书事件布尔值（含 `preflight_failed`），对应 `settings.events`。`notification_test/notification_retry/notification_clear` 带 `channel` 为 `feishu/pushplus/windows/email/serverchan`，原生确认。`diagnostics` 打开学校连接诊断，`identity_official` 打开学校认证窗口。扫码和网页认证完成后轮询 `snapshot`，以 `account` 和 `settings.identity.status` 显示登录结果，无需补发 `validate_login`。
 
 plan 表单字段扁平返回，另含 `enabled,status,preview`。orders.page 从1开始，total为过滤后记录数，每页20条。stats.retention为字符串。settings.policy_status为策略格式错误或保存结果。runtime为 `{settings,status}`，settings键对应后台选项。account是无身份的中文认证摘要，dates为两个日期字符串，day_times为日期到 `{times,priority}` 的映射，priority为 `earliest/latest`。
 

@@ -17,6 +17,7 @@ import SlotRules from "./SlotRules";
 import Insights, { parseStats } from "./Insights";
 
 const EVENTS = {
+  preflight_failed: "开抢前预检失败",
   login_expired: "登录失效",
   result_unknown: "结果未知",
   booking_failed: "预约未成功",
@@ -861,11 +862,27 @@ function Notifications({ settings, run, busy, visible, systemName }) {
   const [v, set, reset] = useDraft(settings.channels || {});
   const { status: reminderStatus, ...config } = settings.reminders || {};
   const [rem, change, resetRem] = useDraft({ minutes: 30, ...config });
-  const missingChannel = rem.enabled && ![rem.desktop, rem.feishu, rem.wechat, rem.system].some(Boolean);
+  const missingChannel = rem.enabled && ![rem.desktop, rem.feishu, rem.wechat, rem.system, rem.email, rem.serverchan].some(Boolean);
   const [channel, selectChannel] = useState("feishu");
   const [ev, setEv, resetEv] = useDraft(settings.events || {});
   const [fs, setFs, resetFs] = useDraft({ notifications: !!settings.notifications });
   const [token, setToken] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [sendkey, setSendkey] = useState("");
+  useEffect(() => { if (!visible) { setSmtpPassword(""); setSendkey(""); } }, [visible]);
+  const smtpField = (key, value) => {
+    const smtp = { ...v.smtp, [key]: value };
+    if (key === "security" && [465, 587].includes(Number(v.smtp?.port ?? 465))) smtp.port = value === "starttls" ? 587 : 465;
+    set("smtp", smtp);
+  };
+  const extraNames = {email: "邮件", serverchan: "Server 酱"};
+  const providerStatus = c => settings.channels?.[c] ? "已启用" : (c === "email" ? settings.channels?.smtp_password_configured : settings.channels?.sendkey_configured) ? "未启用" : "未配置";
+  const saveExtra = async (c) => {
+    const values = { [c]: !!v[c], categories: v.categories, events: v.events };
+    if (c === "email") values.smtp = { ...v.smtp, password: smtpPassword };
+    else values.sendkey = sendkey;
+    if (await run("channels_save", { values })) { if (c === "email") setSmtpPassword(""); else setSendkey(""); }
+  };
   const [hook, setHook] = useState("");
   const [secret, setSecret] = useState("");
   const [secretReset, setSecretReset] = useState(0);
@@ -957,11 +974,11 @@ function Notifications({ settings, run, busy, visible, systemName }) {
         </div>
       </section>
 
-      {/* Right: PushPlus & System + Channel Matrix */}
+      {/* Channel configuration and delivery controls */}
       <section className="v-glass set-card">
         <div className="set-scroll no-scrollbar">
           <div className="set-card-head">
-            <h3>微信（PushPlus）与 {systemName} 系统通知</h3>
+            <h3>微信、系统、邮件与 Server 酱</h3>
             <button
               type="button"
               className="inline-link"
@@ -996,34 +1013,54 @@ function Notifications({ settings, run, busy, visible, systemName }) {
             resetKey={`${secretReset}:${visible}`}
             placeholder="填写 PushPlus Token"
           />
-          <div className="v-recess matrix-box" role="group" aria-label="通知类型矩阵">
-            <div className="mx-row mx-head">
-              <span>通知类型矩阵</span>
-              <span>微信</span>
-              <span>系统</span>
+          <details className="v-recess plan-subbox notification-provider" data-provider="email">
+            <summary>邮件（SMTP）<span className="notification-provider-status">{providerStatus("email")}</span></summary>
+            <label className="set-toggle-row compact">启用邮件通知
+              <input className="v-switch" type="checkbox" role="switch" checked={!!v.email} onChange={e => set("email", e.target.checked)} />
+            </label>
+            <div className="notification-fields">
+              <label>SMTP 服务器<input className="v-recess" aria-label="SMTP 服务器" value={v.smtp?.host || ""} autoComplete="off" onChange={e => smtpField("host", e.target.value)} placeholder="smtp.example.com" /></label>
+              <label>端口<input className="v-recess" aria-label="SMTP 端口" type="number" min="1" max="65535" value={v.smtp?.port ?? 465} onChange={e => smtpField("port", e.target.value)} /></label>
+              <label>加密方式<select className="v-recess" aria-label="SMTP 加密方式" value={v.smtp?.security || "ssl"} onChange={e => smtpField("security", e.target.value)}><option value="ssl">SSL / TLS</option><option value="starttls">STARTTLS</option></select></label>
+              <label>登录账号<input className="v-recess" aria-label="SMTP 登录账号" autoComplete="off" value={v.smtp?.username || ""} onChange={e => smtpField("username", e.target.value)} /></label>
+              <label>发件地址<input className="v-recess" aria-label="发件地址" type="email" value={v.smtp?.sender || ""} onChange={e => smtpField("sender", e.target.value)} /></label>
+              <label>收件地址<input className="v-recess" aria-label="收件地址" type="email" value={v.smtp?.recipient || ""} onChange={e => smtpField("recipient", e.target.value)} /></label>
+              <label className="notification-wide">密码或授权码<input className="v-recess" aria-label="SMTP 密码或授权码" disabled={busy} type="password" autoComplete="new-password" value={smtpPassword} onChange={e => setSmtpPassword(e.target.value)} placeholder={settings.channels?.smtp_password_configured ? "已保存，留空保留" : "填写邮箱授权码"} /></label>
             </div>
-            {[
-              ["booking_success", "预约成功通知"],
-              ["events", "异常事件提醒"],
-            ].map(([key, lbl]) => (
-              <div key={key} className="mx-row">
-                <span>{lbl}</span>
-                {["pushplus", "windows"].map((c) => (
-                  <div key={c} className="mx-cell">
-                    <input
-                      type="checkbox"
-                      aria-label={`${lbl} ${c === "pushplus" ? "微信" : systemName}`}
-                      checked={!!v.categories?.[key]?.[c]}
-                      onChange={(e) => nested("categories", key, c, e.target.checked)}
-                    />
-                  </div>
+            <p className="set-status">使用邮箱提供的 SMTP 授权码。修改服务器、端口、账号或发件和收件地址时需重新填写。测试使用已保存配置。</p>
+            <div className="notification-actions">
+              <button className="inline-link" disabled={busy} onClick={() => saveExtra("email")}>保存邮件</button>
+              <button className="inline-link" disabled={busy || !settings.channels?.email} onClick={() => run("notification_test", {channel: "email"})}>测试邮件</button>
+              <button className="inline-link" disabled={busy} onClick={async () => { if (await run("notification_clear_credentials", {channel: "email"})) { setSmtpPassword(""); set("email", false); } }}>清除邮件凭据</button>
+            </div>
+          </details>
+          <details className="v-recess plan-subbox notification-provider" data-provider="serverchan">
+            <summary>Server 酱<span className="notification-provider-status">{providerStatus("serverchan")}</span></summary>
+            <label className="set-toggle-row compact">启用 Server 酱
+              <input className="v-switch" type="checkbox" role="switch" checked={!!v.serverchan} onChange={e => set("serverchan", e.target.checked)} />
+            </label>
+            <label className="notification-secret">SendKey<input className="v-recess" aria-label="Server 酱 SendKey" disabled={busy} type="password" autoComplete="new-password" value={sendkey} onChange={e => setSendkey(e.target.value)} placeholder={settings.channels?.sendkey_configured ? "已保存，留空保留" : "填写 SCT 或 sctp 开头的 SendKey"} /></label>
+            <p className="set-status">支持 Turbo 和 Server 酱³，保存后可测试。接口接收情况显示在渠道状态中。</p>
+            <div className="notification-actions">
+              <button className="inline-link" disabled={busy} onClick={() => saveExtra("serverchan")}>保存 Server 酱</button>
+              <button className="inline-link" disabled={busy || !settings.channels?.serverchan} onClick={() => run("notification_test", {channel: "serverchan"})}>测试 Server 酱</button>
+              <button className="inline-link" disabled={busy} onClick={async () => { if (await run("notification_clear_credentials", {channel: "serverchan"})) { setSendkey(""); set("serverchan", false); } }}>清除 Server 酱凭据</button>
+            </div>
+          </details>
+          <div className="v-recess matrix-box notification-matrix" role="group" aria-label="通知类型矩阵">
+            <div className="mx-row mx-head"><span>通知类型</span><span>微信</span><span>系统</span><span>邮件</span><span>Server 酱</span></div>
+            {[["booking_success", "预约成功"], ["events", "异常事件"], ["preflight_failed", "预检失败"], ["fitness_reminder", "入场提醒"]].map(([key, lbl]) => (
+              <div key={key} className="mx-row"><span>{lbl}</span>
+                {["pushplus", "windows", "email", "serverchan"].map(c => (
+                  <div key={c} className="mx-cell"><input type="checkbox" aria-label={`${lbl} ${c === "pushplus" ? "微信" : c === "windows" ? systemName : extraNames[c]}`} checked={!!v.categories?.[key]?.[c]} onChange={e => nested("categories", key, c, e.target.checked)} /></div>
                 ))}
               </div>
             ))}
           </div>
+          <p className="set-status">预检失败单独控制。异常事件按已有事件选择发送。入场提醒还需开启下方提醒设置。</p>
           <details className="v-recess plan-subbox">
             <summary>入场前提醒与待发通知</summary>
-            {Object.entries({ enabled: "开启入场提醒", desktop: "桌面弹窗", feishu: "飞书", wechat: "微信", system: systemName }).map(([key, label]) => (
+            {Object.entries({ enabled: "开启入场提醒", desktop: "桌面弹窗", feishu: "飞书", wechat: "微信", system: systemName, email: "邮件", serverchan: "Server 酱" }).map(([key, label]) => (
               <label key={key} className="set-toggle-row compact">{label}
                 <input className="v-switch" type="checkbox" role="switch" checked={!!rem[key]} onChange={e => change(key, e.target.checked)} />
               </label>
@@ -1035,19 +1072,17 @@ function Notifications({ settings, run, busy, visible, systemName }) {
             <p className="set-status">{missingChannel ? "请至少开启一种提醒方式" : reminderStatus}</p>
             <div className="ex-controls">
               <select aria-label="待发通知渠道" value={channel} onChange={e => selectChannel(e.target.value)}>
-                <option value="feishu">飞书</option><option value="pushplus">微信</option><option value="windows">{systemName}</option>
+                <option value="feishu">飞书</option><option value="pushplus">微信</option><option value="windows">{systemName}</option><option value="email">邮件</option><option value="serverchan">Server 酱</option>
               </select>
               <button className="inline-link" disabled={busy} onClick={() => run("notification_retry", { channel })}>重试通知</button>
               <button className="inline-link" disabled={busy} onClick={() => run("notification_clear", { channel })}>清除待发</button>
             </div>
           </details>
-          {(v.status?.pushplus || v.status?.windows) && (
-            <p className="set-status">{v.status?.pushplus} {v.status?.windows}</p>
-          )}
+          {["pushplus", "windows", "email", "serverchan"].map(c => settings.channels?.status?.[c] && <p key={c} className="set-status">{c === "pushplus" ? "微信" : c === "windows" ? systemName : extraNames[c]} · {settings.channels.status[c]}</p>)}
         </div>
         <div className="set-btn-row">
           <button type="button" className="btn-ghost" disabled={busy} onClick={() => run("notification_test", { channel: "windows" })}>
-            测试通知
+            测试系统通知
           </button>
           <button
             type="button"
@@ -1060,6 +1095,10 @@ function Notifications({ settings, run, busy, visible, systemName }) {
                     pushplus: !!v.pushplus,
                     windows: !!v.windows,
                     sound: !!v.sound,
+                    email: !!v.email,
+                    serverchan: !!v.serverchan,
+                    smtp: { ...v.smtp, password: smtpPassword },
+                    sendkey,
                     token,
                     categories: v.categories,
                     events: v.events,
@@ -1067,6 +1106,8 @@ function Notifications({ settings, run, busy, visible, systemName }) {
                 })
               ) {
                 setToken("");
+                setSmtpPassword("");
+                setSendkey("");
                 setSecretReset((x) => x + 1);
                 reset();
               }

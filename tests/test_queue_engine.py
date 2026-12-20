@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from queue_engine import QueueEngine
 
@@ -217,3 +217,57 @@ class QueueTests(unittest.TestCase):
         self.command("resume")
         self.assertIsNone(self.engine.tick(NOW))
         self.assertFalse(self.engine.running)
+
+    def test_clock_sample_expiry_never_extends_a_retry_window(self):
+        self.save({})
+        self.command('start')
+        with patch('queue_engine.time.monotonic', return_value=100):
+            first = self.engine.tick(NOW)
+            self.engine.finish('retry', '查询超时', NOW)
+        self.assertEqual(first['_deadline_monotonic'], 400)
+        # Local time falls back one minute when the offset sample expires.
+        with patch('queue_engine.time.monotonic', return_value=220):
+            retry = self.engine.tick(NOW + timedelta(seconds=60))
+            self.engine.finish('retry', '仍无余量', NOW + timedelta(seconds=60))
+        self.assertEqual(retry['_deadline_monotonic'], 400)
+        self.assertEqual(retry['deadline'], first['deadline'])
+        self.command('pause')
+        self.command('resume')
+        with patch('queue_engine.time.monotonic', return_value=400):
+            self.assertIsNone(self.engine.tick(NOW + timedelta(minutes=4)))
+        self.assertEqual(self.rows()[0]['status'], 'failed')
+        self.assertFalse(self.engine.running)
+
+    def test_rollback_and_sleep_expire_all_primary_windows_before_backup(self):
+        self.save({}, {}, dict(fallback=True))
+        self.command('start')
+        with patch('queue_engine.time.monotonic', return_value=100):
+            first = self.engine.tick(NOW)
+            self.engine.finish('retry', '无余量', NOW)
+            second = self.engine.tick(NOW)
+            self.engine.finish('retry', '无余量', NOW)
+        self.assertEqual(first['_deadline_monotonic'], second['_deadline_monotonic'])
+        with patch('queue_engine.time.monotonic', return_value=401):
+            backup = self.engine.tick(NOW - timedelta(minutes=2))
+            self.assertTrue(backup['fallback'])
+            self.assertEqual(backup['deadline'], (NOW + timedelta(minutes=10)).isoformat())
+            self.assertEqual(backup['_deadline_monotonic'], 700)
+            self.engine.finish('retry', '无余量', NOW - timedelta(minutes=2))
+        with patch('queue_engine.time.monotonic', return_value=701):
+            self.assertIsNone(self.engine.tick(NOW + timedelta(minutes=7)))
+        self.assertFalse(self.engine.running)
+
+    def test_offset_expiry_retry_keeps_full_poll_interval(self):
+        self.save({})
+        self.command('start')
+        with patch('queue_engine.time.monotonic', return_value=100):
+            self.engine.tick(NOW)
+            self.engine.finish('retry', '查询超时', NOW)
+        with patch('queue_engine.time.monotonic', return_value=220):
+            self.assertIsNotNone(self.engine.tick(NOW + timedelta(seconds=60)))
+            self.engine.finish('retry', '查询超时', NOW + timedelta(seconds=60))
+        for mono in (220, 221, 224.9):
+            with self.subTest(mono=mono), patch('queue_engine.time.monotonic', return_value=mono):
+                self.assertIsNone(self.engine.tick(NOW + timedelta(seconds=mono - 160)))
+        with patch('queue_engine.time.monotonic', return_value=225):
+            self.assertIsNotNone(self.engine.tick(NOW + timedelta(seconds=65)))

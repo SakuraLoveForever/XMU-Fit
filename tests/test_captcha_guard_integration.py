@@ -114,11 +114,23 @@ class CaptchaGuardIntegrationTests(unittest.TestCase):
     def test_stop_resume_old_guard_during_wait_never_revives(self):
         self.app.solver.solve.return_value='?'
         day=self.app.slots[0].date
-        self.app.automatic(self.app.slots[0],self.app.generation)
-        self.pump(lambda:self.app.solver.solve.call_count==1)
-        time.sleep(.05);self.app.stop_day(day);self.app.resume_day(day)
-        self.assertTrue(self.app.submitting)
-        self.pump(lambda:not self.app.busy and not self.app.submitting)
+        waiting=threading.Event();release=threading.Event()
+        original_wait=self.app.cancel_event.wait
+        def synchronized_wait(timeout=None):
+            # Stop/resume while the real guard is inside its cancellation wait.
+            # Event synchronization keeps this boundary independent of Tk latency.
+            waiting.set()
+            if not release.wait(4):raise AssertionError('stop/resume did not release guard wait')
+            return original_wait(timeout)
+        with patch.object(self.app.cancel_event,'wait',side_effect=synchronized_wait):
+            try:
+                self.app.automatic(self.app.slots[0],self.app.generation)
+                self.pump(waiting.is_set)
+                self.assertEqual(self.app.solver.solve.call_count,1)
+                self.app.stop_day(day);self.app.resume_day(day)
+                self.assertTrue(self.app.submitting)
+            finally:release.set()
+            self.pump(lambda:not self.app.busy and not self.app.submitting)
         self.assertEqual(len(self.images),1);self.client.api.add_order.assert_not_called()
 
     def test_cutoff_during_wait_prevents_next_prepare(self):

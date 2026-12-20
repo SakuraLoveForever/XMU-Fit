@@ -238,14 +238,22 @@ class DesktopFeatures:
             return True
         return False
 
-    def validate_client(self, client, progress=None, target_days=None):
+    def validate_client(self, client, progress=None, target_days=None, queue_courts=None, *, renew_expired=False):
         if progress:progress("正在验证学校登录…")
         from identity import IdentityManager
         from types import SimpleNamespace
         manager = IdentityManager(storage=SimpleNamespace(load=self.app.storage_load,save=self.app.storage_save))
+        if renew_expired:
+            from booking import SafeError
+            if not manager.preferences.get('auto_login'):
+                raise SafeError('登录已失效，请重新登录学校账号')
+            renewed = manager.renew(client)
+            if renewed.state != 'local':
+                if renewed.state == 'network':raise NetworkWait(renewed.label)
+                raise SafeError(renewed.label)
         status = manager.validate(client, force=True)
         if progress:progress("正在验证学校登录…")
-        if status.state == "expired" and manager.preferences.get("auto_login"):
+        if not renew_expired and status.state == "expired" and manager.preferences.get("auto_login"):
             manager.renew(client)
             if progress:progress("正在验证学校登录…")
             status = manager.validate(client, force=True)
@@ -270,15 +278,24 @@ class DesktopFeatures:
             recent_limit = getattr(self.app, 'recent_order_limit', 5)
             if type(recent_limit) is not int or recent_limit < 1:
                 recent_limit = None
+            extra = {}
+            if queue_courts is not None:extra['queue_courts'] = queue_courts
+            first_page = manager.take_first_page(client)
+            if first_page is not None:extra['first_page'] = first_page
             reconciliation = client.reconcile_monitor(
                 progress,
                 target_days=target_days,
                 scope_current_sport=True,
                 recent_order_limit=recent_limit,
+                **extra,
             )
             if not reconciliation.snapshot.complete:
                 from booking import RetryLater
                 raise RetryLater("官方记录分页不完整，等待核对后继续")
+            owner = getattr(self.app, 'client', None)
+            if (owner is not client and getattr(owner, 'account', None) == client.account
+                    and getattr(owner, 'api', None) is client.api):
+                owner._monitor_order_states = dict(client._monitor_order_states)
         except Exception as error:
             if getattr(error,'kind',None)=='offline':
                 from booking import RetryLater
@@ -582,6 +599,53 @@ class DesktopFeatures:
         if self.feishu_master:self.event_notifier.emit(kind,account,day=day,hook=self.app.hook.get().strip(),secret=self.app.secret.get().strip())
         self.channel_hub.emit(kind,account,day,title='厦大体育预约助手',text=text)
 
+    def preflight_failed(self,owner,day,start,error,stage='login',*,moment=None):
+        """Tk callback stages a bounded notice for the still-authorized opening."""
+        from datetime import datetime
+        from policies import BEIJING
+        from booking import Cancelled, AuthenticationExpired, QualificationError
+        app=self.app
+        if (error is None or isinstance(error,Cancelled) or app._closing
+                or app.client is not owner or not isinstance(getattr(owner,'account',None),str)):
+            return False
+        try:
+            start=datetime.fromisoformat(start) if isinstance(start,str) else start
+            start=start.replace(tzinfo=BEIJING) if start.tzinfo is None else start.astimezone(BEIJING)
+            if moment is None:
+                moment=self.current_time()
+                clock=getattr(getattr(owner,'client',None),'booking_offset',None)
+                offset=clock() if callable(clock) else 0
+                if type(offset) in (int,float):moment+=timedelta(seconds=offset)
+            moment=moment.replace(tzinfo=BEIJING) if moment.tzinfo is None else moment.astimezone(BEIJING)
+            if moment>=start:return False
+            datetime.fromisoformat(day)
+        except (TypeError,ValueError,AttributeError):return False
+        if isinstance(error,NetworkWait) or getattr(error,'network_failure',False):
+            detail='学校服务暂不可连接，请检查网络并查看程序状态。'
+        elif isinstance(error,AuthenticationExpired) or any(w in str(error) for w in ('登录','认证','会话')):
+            detail='学校登录未通过，请打开程序重新登录并核对任务。'
+        elif isinstance(error,QualificationError):
+            detail='场馆预约资格需要处理，请在官方小程序核对资格和必填资料。'
+        elif stage=='orders':
+            detail='官方预约记录暂不可完整核对，请检查网络并在我的预约中刷新。'
+        else:
+            detail='开抢准备暂未完成，请检查网络与程序状态。'
+        text=f'厦大体育开抢前提醒\n入场日期 {day}\n计划开抢 {start:%Y-%m-%d %H:%M}\n{detail}\n请打开程序核对任务状态并及时处理。'
+        event_id='preflight-'+start.isoformat()
+        # Local expiry accounts for an already measured clock correction.
+        expires_at=time.time()+max(0,(start-moment).total_seconds())
+        try:
+            self.channel_hub.emit('preflight_failed',owner.account,day,title='厦大体育开抢前检查失败',text=text,event_id=event_id,expires_at=expires_at)
+        except Exception:pass
+        if self.feishu_master and self.event_notifier.settings.get('preflight_failed',False):
+            hook,secret=app.hook.get().strip(),app.secret.get().strip()
+            def send():
+                if not app._closing and app.client is owner:
+                    self.event_notifier.emit('preflight_failed',owner.account,day=day,hook=hook,secret=secret,event_id=event_id,text=text,expires_at=expires_at)
+            try:app.background(send,lambda result,error:None)
+            except Exception:pass
+        return True
+
     def notify_success(self,slot,account=None):
         owner=account if account is not None else getattr(self.app.client,'account','')
         if not isinstance(owner,str):return
@@ -610,7 +674,7 @@ class DesktopFeatures:
 
     def reminder_channel_enabled(self,channel):
         if channel=='feishu':return self.feishu_master
-        mapping={'wechat':'pushplus','system':'windows'}
+        mapping={'wechat':'pushplus','system':'windows','email':'email','serverchan':'serverchan'}
         if channel not in mapping:return True
         hub=self.channel_hub;name=mapping[channel]
         return hub.settings[name] and hub.categories['fitness_reminder'][name]
@@ -759,9 +823,17 @@ class DesktopFeatures:
                 self.preflight_done.add(key)
                 client, generation = app.client, app.generation
                 scope = (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))
+                session_generation=getattr(getattr(client,'client',None),'session_generation',None)
+                from copy import deepcopy
+                preflight_plan=deepcopy(self.plan.serialize())
                 def checked(result,error):
                     if app.client is not client or app.generation != generation:
                         return
+                    if (error and self.plan.enabled and self.plan.serialize()==preflight_plan and session_generation==getattr(getattr(client,'client',None),'session_generation',None)
+                            and scope==(getattr(client,'STADIUM',None),getattr(client,'VENUE',None))):
+                        current=self.plan.next(completed=self.completed_plans)
+                        if current and current[0].isoformat()==key:
+                            self.preflight_failed(client,upcoming[1],upcoming[0],error,'orders')
                     self.plan_status.set("登录预检通过" if not error else "登录预检未通过，请及时重新认证")
                     self._plan_validation = ((client, generation, scope, key, self.current_time(), time.monotonic())
                                              if not error else None)

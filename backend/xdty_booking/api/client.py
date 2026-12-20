@@ -4,6 +4,11 @@ import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from diagnostics import logger, register_secrets, order_query_batch
+import statistics
+
+
+class ServerBackoff(requests.RequestException):
+    """No request was sent while the shared server backoff is active."""
 
 
 
@@ -54,6 +59,17 @@ class ApiClient:
         self.session.cookies.set("login_type", "4")
         self.session.cookies.set("COOKIE_IS_APP_UI", "0")
         self.server_offset_seconds: Optional[float] = None
+        self._offset_samples = []
+        self._offset_at = None
+        self.retry_not_before = 0.0
+        self.session_generation = 0
+        self._session_token = None
+
+    def booking_offset(self):
+        """HTTP Date has second precision. Use recent low-latency observations."""
+        if self._offset_at is None or time.monotonic() - self._offset_at > 120:
+            return 0.0
+        return self.server_offset_seconds or 0.0
 
     def server_now(self) -> float:
         return time.time() + (self.server_offset_seconds or 0.0)
@@ -70,13 +86,23 @@ class ApiClient:
                 when = when.replace(tzinfo=timezone.utc)
             offset = when.timestamp() - (send_wall + recv_wall) / 2.0
             if abs(offset) <= 300:
-                self.server_offset_seconds = offset
+                stamp = time.monotonic()
+                self._offset_samples = [(at, value) for at, value in self._offset_samples if stamp - at < 120]
+                if self._offset_samples and abs(offset - statistics.median(v for _, v in self._offset_samples)) > 2:
+                    return
+                self._offset_samples.append((stamp, offset))
+                self._offset_samples = self._offset_samples[-7:]
+                self.server_offset_seconds = statistics.median(v for _, v in self._offset_samples)
+                self._offset_at = stamp
         except (TypeError, ValueError, OverflowError):
             return
 
     def set_session_token(self, phpsessid: str):
         """更新 PHPSESSID，保留服务端已设置的同值 Cookie 及其作用域。"""
         register_secrets(phpsessid)
+        if phpsessid != self._session_token:
+            self.session_generation += 1
+            self._session_token = phpsessid
         jar = self.session.cookies
         session_cookies = [cookie for cookie in jar if cookie.name == "PHPSESSID"]
         server_cookie = next(
@@ -104,6 +130,8 @@ class ApiClient:
         return self._request("GET", path, url, params=params, headers=headers, timeout=timeout)
 
     def _request(self, method, path, url, timeout=10, **kwargs):
+        if time.monotonic() < self.retry_not_before:
+            raise ServerBackoff('学校服务要求等待后重试')
         started = time.perf_counter()
         send_wall = time.time()
         route = path.split("?", 1)[0]
@@ -122,6 +150,8 @@ class ApiClient:
             except (AttributeError, TypeError, ValueError):
                 headers_text = after_headers_text = "unknown"
             retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+            if response.status_code == 429 or retry_after is not None:
+                self.retry_not_before = max(self.retry_not_before, time.monotonic() + (retry_after if retry_after is not None else 5))
             batch_success = (order_query_batch.get() is not None
                              and route.rsplit('/', 1)[-1].lower() in ('mysubscribe', 'orderdetails')
                              and 200 <= response.status_code < 300 and retry_after is None)
