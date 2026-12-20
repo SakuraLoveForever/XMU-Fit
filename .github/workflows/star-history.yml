@@ -1,0 +1,62 @@
+name: Refresh Star History
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check light and dark README charts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import os
+          import re
+          import subprocess
+          import time
+          from xml.etree import ElementTree
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          readme = subprocess.check_output([
+              "gh", "api", f"repos/{repo}/readme", "-H", "Accept: application/vnd.github.html+json"
+          ]).decode()
+          del os.environ["GH_TOKEN"]
+
+          def fetch(url, method="GET"):
+              return subprocess.check_output([
+                  "curl", "-fsSL", "--proto", "=https", "--max-time", "25", "--retry", "2", "-X", method, url
+              ])
+
+          # Use the signed URLs from GitHub's rendered README, never a stored proxy URL.
+          charts = {}
+          for url in set(re.findall(r'https://camo\.githubusercontent\.com/[a-f0-9]+/[a-f0-9]+', readme)):
+              source = bytes.fromhex(url.rsplit("/", 1)[1]).decode()
+              if source.startswith(f"https://api.star-history.com/svg?repos={repo}&"):
+                  charts["dark" if "&theme=dark" in source else "light"] = (source, url)
+          if set(charts) != {"light", "dark"}:
+              raise RuntimeError("Missing Star History chart in rendered README")
+
+          for theme, (source, proxy) in charts.items():
+              svg = fetch(source)
+              root = ElementTree.fromstring(svg)
+              if not root.tag.endswith("}svg") or repo.lower() not in "".join(root.itertext()).lower():
+                  raise RuntimeError(f"Invalid {theme} source chart")
+              if fetch(proxy) == svg:
+                  print(f"{theme} chart is up to date")
+                  continue
+              fetch(proxy, "PURGE")
+              for delay in (2, 5, 10):
+                  time.sleep(delay)
+                  if fetch(proxy) == svg:
+                      print(f"Refreshed {theme} chart")
+                      break
+              else:
+                  raise RuntimeError(f"{theme} chart still differs from source")
