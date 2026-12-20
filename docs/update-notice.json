@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.8",
+  "id": "v1.1.9",
   "enabled": true,
-  "version": "1.1.8",
-  "title": "发现新版本 v1.1.8",
-  "message": "本次更新重点修复并优化了多任务队列抢场体验：\n1. 修复多任务队列预约成功后未发送飞书通知的问题（独立去重与异步发送，不阻塞后续任务）；\n2. 修复开抢瞬间 getInterval 超时误清校验缓存的问题，避免被拖入反复全量翻页核对循环；\n3. 延长队列预检缓存至 360s（完整覆盖 06:59–07:04 窗口），并跳过同场馆热路径重复 getStadiumDetails 请求。\n\n建议立即更新以获得更稳、更快的 07:00 抢场与通知体验。",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.8"
+  "version": "1.1.9",
+  "title": "发现新版本 v1.1.9",
+  "message": "本次更新修复了取消后无法重新预约、待核对订单显示为任务完成的问题。\n\n1. 学校确认取消后，自动预约会解除对应场次的防重限制，允许当天重新预约。\n2. 遇到未核销或状态待核对的订单，程序会保留防重并停止对应日期的任务，另一天仍可正常预约。",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.9"
 }
