@@ -1259,6 +1259,28 @@ class App(tk.Tk):
             payload["queue"] = records
         save("notification", payload)
 
+    def enqueue_feishu_notice(self, slot, owner="", *, send=True):
+        if not self.features.notifications.get():
+            return False
+        notice_slot = replace(slot, notice_owner=owner, confirmed_id="") if owner and hasattr(slot, "notice_owner") else slot
+        existing = ([self.pending] if self.pending else []) + self.notice_queue
+        if any(self.notice_key(item[2]) == self.notice_key(notice_slot) for item in existing):
+            return False
+        item = (self.hook.get().strip(), self.secret.get().strip(), notice_slot)
+        if self.pending:
+            self.notice_queue.append(item)
+        else:
+            self.pending = item
+            self.notice_attempts = 0
+        try:
+            self.save_notices()
+        except Exception:
+            self.status.set("预约成功，待发通知暂未保存，请保持窗口开启。")
+        self.status.set(f"预约成功 · {slot.date} {slot.time}，正在发送飞书通知")
+        if send:
+            self.send_notices()
+        return True
+
     def automatic(self, slot, generation):
         if generation != self.generation or not self.monitoring:
             return
@@ -1339,22 +1361,11 @@ class App(tk.Tk):
                 self.status.set(f"预约成功 · {slot.date} {slot.time}（飞书通知关闭）")
                 self.advance(generation)
                 return
-            notice_slot=replace(slot,notice_owner=booking_client.account,confirmed_id="") if type(booking_client) is Booking else slot
-            item = (self.hook.get().strip(), self.secret.get().strip(), notice_slot)
-            if self.pending:
-                self.notice_queue.append(item)
-            else:
-                self.pending = item
-                self.notice_attempts = 0
-            try:
-                self.save_notices()
-            except Exception:
-                self.status.set("预约成功，待发通知暂未保存，请保持窗口开启。")
-            self.status.set(f"预约成功 · {slot.date} {slot.time}，正在发送飞书通知")
-            if generation == self.generation and self.monitoring:
+            notice_owner = booking_client.account if type(booking_client) is Booking else ""
+            should_advance = generation == self.generation and self.monitoring
+            self.enqueue_feishu_notice(slot, notice_owner, send=not should_advance)
+            if should_advance:
                 self.advance(generation)
-            else:
-                self.send_notices()
         def perform():
             nonlocal test_token
             if test_minutes is not None and type(booking_client) is Booking:

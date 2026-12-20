@@ -61,6 +61,7 @@ class XdtyApi:
     def __init__(self, client: ApiClient, uid: Optional[str] = None):
         self.client = client
         self._uid = str(uid) if uid else None
+        self._warmed_stadium = None
 
     def check_login(self, auth_params: Optional[Dict[str, Any]] = None) -> Tuple[bool, str, Dict[str, Any]]:
         """
@@ -136,6 +137,7 @@ class XdtyApi:
 
             if new_phpsessid:
                 self.client.set_session_token(new_phpsessid)
+                self._warmed_stadium = None
                 if uid:
                     self._uid = uid
                 logger.info("checkLogin 自动续登成功")
@@ -197,12 +199,15 @@ class XdtyApi:
     def get_stadium_details(self, stadium_id: int) -> Dict[str, Any]:
         """获取场馆详细信息并初始化服务端 Session 的场馆上下文"""
         resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id})
-        return resp.json()
+        data = resp.json()
+        self._warmed_stadium = stadium_id if isinstance(data, dict) and data.get("status") == 1 else None
+        return data
 
     def warm_context(self, stadium_id: int) -> None:
         """Pre-cache UID and stadium session context while warming TLS keep-alive."""
         self.get_uid()
-        self.get_stadium_details(stadium_id)
+        if self._warmed_stadium != stadium_id:
+            self.get_stadium_details(stadium_id)
 
     def get_intervals(self, venue_id: int, stadium_id: int, category_id: int = 8, user_range: str = "[67]") -> IntervalResponse:
         """查询场馆各日期和时段空余场次与 interval_id"""
@@ -220,6 +225,7 @@ class XdtyApi:
         # 若服务端 Session 尚未初始化该场馆上下文导致“参数错误”，自动补调 getStadiumDetails 激活上下文并重试
         if isinstance(res_json, dict) and res_json.get("status") == 0 and "参数错误" in str(res_json.get("info", "")):
             logger.info(f"getInterval 提示参数错误，自动调用 getStadiumDetails({stadium_id}) 激活服务端会话上下文并重试...")
+            self._warmed_stadium = None
             try:
                 details = self.get_stadium_details(stadium_id)
                 data = details.get("data") if isinstance(details, dict) else None

@@ -132,9 +132,10 @@ class QueueRunner:
                 report("retry", "本次任务已停止或到期")
             elif isinstance(error, RetryLater):
                 reason = str(error) or "核对或预约未成功，等待重试"
-                transient_network = (getattr(error, "network_failure", False)
-                                     or any(word in reason for word in ("网络", "官方", "分页", "详情")))
-                report("retry", reason, keep_validation=not transient_network)
+                # Post-validation query/precheck timeouts must not wipe a valid
+                # session/order check and drag the opening window into full order syncs.
+                validation_ok = skip_validate or validated
+                report("retry", reason, keep_validation=validation_ok)
             elif error is not None:
                 report("failed", str(error) if isinstance(error, SafeError) else "任务执行失败，请核对登录和预约记录")
             elif isinstance(result, tuple):
@@ -148,6 +149,7 @@ class QueueRunner:
                     app.features.notify_success(result, account=owner.account)
                     if app.client is owner:
                         app.features.orders.add_receipt(result, owner.account)
+                    app.enqueue_feishu_notice(result, owner.account)
                 except Exception:
                     logger.exception("多任务预约已成功，通知或回执未更新")
                 report("success", f"预约成功 · {result.time} {result.area_name}", keep_validation=True)

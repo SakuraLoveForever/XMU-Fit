@@ -6,7 +6,7 @@ from policies import now
 from queue_engine import QueueEngine
 from queue_runner import QueueRunner
 
-VALIDATION_TTL = 300
+VALIDATION_TTL = 360
 PREFLIGHT_LEAD = 60
 KEEPALIVE_INTERVAL = 600
 

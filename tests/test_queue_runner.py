@@ -191,3 +191,76 @@ class QueueRunnerTests(unittest.TestCase):
             validate.assert_not_called()
             self.assertEqual(done.call_args.args[0], "success")
             self.assertIn("已有官方预约", done.call_args.args[1])
+
+    def test_queue_success_enqueues_feishu_notice_for_multiple_tasks(self):
+        self.app.features.notifications.set(True)
+        self.app.hook.set("https://open.feishu.cn/open-apis/bot/v2/hook/test-key")
+        with patch.object(self.app, "send_notices") as send_notices, \
+             patch.object(self.app, "save_notices") as save_notices:
+            self.attempt("success")
+            self.assertIsNotNone(self.app.pending)
+            self.assertEqual(self.app.pending[2].notice_owner, self.b.account)
+            self.assertEqual(self.app.pending[2].confirmed_id, "")
+            self.assertEqual(len(self.app.notice_queue), 0)
+            self.assertEqual(send_notices.call_count, 1)
+            self.assertEqual(save_notices.call_count, 1)
+
+            # Second distinct task succeeds while first notice is still pending.
+            self.app.settings["daily_limits"] = {"3": False}
+            self.task["times"] = ["12:00-13:00"]
+            second_group = replace(self.api.get_intervals.return_value.time_slot_list[0],
+                                   time_range="12:00-13:00",
+                                   slots=[replace(s, interval_id="99")
+                                          for s in self.api.get_intervals.return_value.time_slot_list[0].slots])
+            self.api.get_intervals.return_value = replace(self.api.get_intervals.return_value,
+                                                          time_slot_list=[second_group])
+            self.attempt("success")
+            self.assertEqual(len(self.app.notice_queue), 1)
+            self.assertEqual(self.app.notice_queue[0][2].time, "12:00-13:00")
+            self.assertEqual(send_notices.call_count, 2)
+
+            # Duplicate notice for the same slot is ignored.
+            self.assertFalse(self.app.enqueue_feishu_notice(self.app.pending[2], self.b.account))
+            self.assertEqual(len(self.app.notice_queue), 1)
+
+    def test_query_network_retry_keeps_validation_cache(self):
+        events = []
+        done = Mock()
+        self.api.get_intervals.side_effect = TimeoutError("read timeout")
+        # When skip_validate=True, a post-validation query timeout must NOT clear cache.
+        self.runner.attempt(self.task, done, skip_validate=True, on_validated=lambda *args: events.append(args))
+        self.assertEqual(done.call_args.args[0], "retry")
+        self.assertEqual(events, [])
+
+        # When validation ran in this attempt and succeeded, query timeout keeps it valid.
+        done.reset_mock()
+        self.runner.attempt(self.task, done, skip_validate=False, on_validated=lambda *args: events.append(args))
+        self.assertEqual(done.call_args.args[0], "retry")
+        self.assertEqual(events, [(self.b, self.day, True)])
+
+        # Pre-validation network error MUST clear cache.
+        events.clear()
+        done.reset_mock()
+        self.identity.return_value = Mock(state="network", label="网络故障，已保留凭据")
+        self.runner.attempt(self.task, done, skip_validate=False, on_validated=lambda *args: events.append(args))
+        self.assertEqual(done.call_args.args[0], "retry")
+        self.assertEqual(events, [(self.b, self.day, False)])
+
+    def test_warm_context_skips_same_stadium_and_refreshes_on_switch(self):
+        from xdty_booking.api.endpoints import XdtyApi
+        client = Mock()
+        api = XdtyApi(client, uid="u1")
+        client.post.return_value.json.return_value = {"status": 1, "data": {}}
+        api.warm_context(16)
+        api.warm_context(16)
+        self.assertEqual(client.post.call_count, 1)
+        api.warm_context(13)
+        self.assertEqual(client.post.call_count, 2)
+        api.warm_context(13)
+        self.assertEqual(client.post.call_count, 2)
+        # Failed response resets warmed stadium so next call retries.
+        client.post.return_value.json.return_value = {"status": 0}
+        api.warm_context(16)
+        self.assertEqual(client.post.call_count, 3)
+        api.warm_context(16)
+        self.assertEqual(client.post.call_count, 4)
