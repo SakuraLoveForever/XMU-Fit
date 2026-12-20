@@ -133,6 +133,55 @@ class LegacyHistoryTests(unittest.TestCase):
         self.assertEqual(self.booking.api.order_details.call_count, 2)
         self.assertEqual(result.unlocked, ())
 
+    def test_monitored_detail_cancellation_is_checked_under_any_header(self):
+        for header in (1, 2, 4):
+            with self.subTest(header=header):
+                with self.booking._db() as db:
+                    db.execute('INSERT OR REPLACE INTO order_slots VALUES (?,?,?,?,?,?,?,?)',
+                               (self.booking.account, '2026-12-18', '16', '14',
+                                '19:30-21:00', '67', 'success', 'locked'))
+                rows = [raw('locked', header)] + [raw(str(i), 2) for i in range(42)]
+                self.booking.api = api_for([rows, []])
+                self.booking.api.order_details.return_value = {'status': 1, 'data': {'details': [{'status': 3}]}}
+                result = self.booking.reconcile_monitor(target_days=('2026-12-18',),
+                                                       scope_current_sport=True, recent_order_limit=5)
+                self.assertEqual(result.unlocked, ('2026-12-18',))
+                self.assertEqual(self.booking.sport_locks('2026-12-18'), {})
+                self.booking.api.order_details.assert_called_once_with('locked', '')
+
+    def test_monitored_non_cancelled_or_failed_detail_keeps_lock(self):
+        for status in (1, 2, 4, 'timeout', 'missing'):
+            with self.subTest(status=status):
+                self.booking._monitor_order_states = {}
+                with self.booking._db() as db:
+                    db.execute('INSERT OR REPLACE INTO order_slots VALUES (?,?,?,?,?,?,?,?)',
+                               (self.booking.account, '2026-12-18', '16', '14',
+                                '19:30-21:00', '67', 'success', 'locked'))
+                self.booking.api = api_for([([] if status == 'missing' else [raw('locked', 2)]), []])
+                if status == 'timeout':
+                    self.booking.api.order_details.side_effect = TimeoutError()
+                else:
+                    self.booking.api.order_details.return_value = {'status': 1, 'data': {'details': [{'status': status}]}}
+                try:
+                    result = self.booking.reconcile_monitor(target_days=('2026-12-18',),
+                                                           scope_current_sport=True, recent_order_limit=5)
+                    self.assertEqual(result.unlocked, ())
+                except RetryLater:
+                    self.assertEqual(status, 'timeout')
+                self.assertEqual(self.booking.sport_locks('2026-12-18'),
+                                 {'19:30-21:00': 'unknown' if status == 4 else 'success'})
+                with self.booking._db() as db:
+                    self.assertEqual(db.execute("SELECT state FROM order_slots WHERE order_id='locked'").fetchone()[0], 'success')
+
+    def test_legacy_unverified_order_remains_protected_and_is_not_success(self):
+        self.booking.multi = False
+        self.booking.api = api_for([[raw('legacy', 4, audit_status_text='未核销')], []])
+        self.booking.api.order_details.return_value = {'status': 1, 'data': {'details': [{'status': 4}]}}
+        result = self.booking.reconcile_monitor(target_days=('2026-12-18',), recent_order_limit=5)
+        self.assertEqual(result.unlocked, ())
+        self.assertEqual(self.booking.day_state('2026-12-18'), 'unknown')
+
+
 
 if __name__ == '__main__':
     unittest.main()

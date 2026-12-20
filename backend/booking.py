@@ -302,6 +302,10 @@ class Booking:
             if self.multi:
                 query += " AND NOT EXISTS (SELECT 1 FROM order_legacy_resolved r JOIN order_meta m ON m.account=r.account AND m.day=r.day WHERE r.account=orders.account AND r.day=orders.day AND r.slot_time=m.slot_time AND r.area_id=m.area_id AND COALESCE(r.order_id,'')=COALESCE(m.order_id,''))"
             row = db.execute(query, (self.account, day)).fetchone()
+            meta = db.execute("SELECT slot_time,order_id FROM order_meta WHERE account=? AND day=?",
+                              (self.account, day)).fetchone() if row else None
+        if row and meta:
+            return self._monitor_lock_state(day, meta[0], meta[1], row[0])
         return row[0] if row else None
 
     @staticmethod
@@ -309,8 +313,14 @@ class Booking:
         db.execute("CREATE TABLE IF NOT EXISTS order_unattributed (account TEXT, day TEXT, slot_time TEXT, order_id TEXT, PRIMARY KEY(account,day,slot_time,order_id))")
 
     def _venue_locks(self, db, day):
-        return dict(db.execute("SELECT slot_time,state FROM order_slots WHERE account=? AND day=? AND stadium=? AND venue=?",
-                               (self.account,day,str(self.STADIUM),str(self.VENUE))))
+        return {tm: self._monitor_lock_state(day, tm, oid, state) for tm,state,oid in db.execute(
+            "SELECT slot_time,state,order_id FROM order_slots WHERE account=? AND day=? AND stadium=? AND venue=?",
+            (self.account,day,str(self.STADIUM),str(self.VENUE)))}
+
+    def _monitor_lock_state(self, day, tm, oid, state):
+        # Observation affects the explanation, never deletes persisted protection.
+        observed = getattr(self, '_monitor_order_states', {}).get((day, tm, oid), ())
+        return 'unknown' if 'unknown' in observed else state
 
     def scoped_locks(self, day):
         """Only orders known to belong to this venue count towards its one-order cap."""
@@ -324,16 +334,18 @@ class Booking:
             category = self.court["category_id"]
             locks = self._venue_locks(db, day)
             rows = db.execute("""
-                SELECT s.slot_time,s.state FROM order_slots s
+                SELECT s.slot_time,s.state,s.order_id FROM order_slots s
                 LEFT JOIN sport_venues v ON v.stadium=s.stadium AND v.venue=s.venue
                 LEFT JOIN sport_orders o ON o.account=s.account AND o.order_id=s.order_id
                 WHERE s.account=? AND s.day=? AND COALESCE(o.category,v.category)=?
                 UNION ALL
-                SELECT u.slot_time,'success' FROM order_unattributed u
+                SELECT u.slot_time,'success',u.order_id FROM order_unattributed u
                 JOIN sport_orders o ON o.account=u.account AND o.order_id=u.order_id
                 WHERE u.account=? AND u.day=? AND o.category=?
             """, (self.account,day,category,self.account,day,category))
-            locks.update(rows)
+            for tm,state,oid in rows:
+                value = self._monitor_lock_state(day, tm, oid, state)
+                locks[tm] = 'unknown' if value == 'unknown' or locks.get(tm) == 'unknown' else value
             return locks
 
     def locked_times(self, day):
@@ -732,6 +744,10 @@ class Booking:
                 progress("正在核对本地预约记录…")
             if not snapshot.complete:
                 raise RetryLater(snapshot.warning or "官方预约记录不完整，保留防重")
+            observed = {}
+            for row in snapshot.records:
+                observed.setdefault((row.date, row.time, row.order_id), set()).add(row.state)
+            self._monitor_order_states = observed
             logger.info("监控订单核对完成 pages=%s details=%s history_omitted=%s",
                         snapshot.pages, len(snapshot.records), snapshot.history_omitted)
             return self.reconcile_orders(snapshot)

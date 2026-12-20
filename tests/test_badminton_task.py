@@ -59,7 +59,10 @@ class BadmintonTaskTests(unittest.TestCase):
         self.app.poll()
         self.assertEqual(self.attempts,[self.slots[-1].time])
         self.assertFalse(self.app.monitoring)
-        self.assertIn(nextday,self.app.completed_dates)
+        self.assertIn(nextday,self.app.features.stopped)
+        self.assertNotIn(nextday,self.app.completed_dates)
+        self.assertIn(self.day,self.app.completed_dates)
+        self.assertEqual(self.app.features.notify_success.call_count,1)
 
     def test_inflight_unknown_stops_only_its_day(self):
         from booking import SafeError

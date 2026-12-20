@@ -105,6 +105,25 @@ class MultiMonitorTests(unittest.TestCase):
         self.assertIsNone(self.b.slot_state(self.slots[0]))
         self.assertIsNone(self.b.slot_state(self.slots[-1]))
 
+    def test_unverified_daily_lock_stops_with_clear_status_without_success(self):
+        from test_orders import raw, api_for
+        self.app.settings['daily_limits']['8'] = True
+        with self.b._db() as db:
+            db.execute('INSERT INTO order_slots VALUES (?,?,?,?,?,?,?,?)',
+                       (self.b.account, self.day, '16', '14', '12:00-13:30', '67', 'success', 'locked'))
+        row = raw('locked', 4, audit_status_text='未核销')
+        row.update(date=self.day, interval_time='12:00-13:30')
+        self.b.api = api_for([[row], []])
+        self.b.api.order_details.return_value = {'status': 1, 'data': {'details': [{'status': 4}]}}
+        self.b.reconcile_monitor(target_days=(self.day,), scope_current_sport=True, recent_order_limit=5)
+        self.app.poll()
+        self.assertEqual(self.attempts, [])
+        self.assertNotIn(self.day, self.app.completed_dates)
+        self.assertIn(self.day, self.app.features.stopped)
+        self.assertFalse(self.app.monitoring)
+        self.assertIn('未核销或状态待核对', self.app.status.get())
+        self.app.features.notify_success.assert_not_called()
+
     def test_stop_after_first_success_prevents_remaining_or_late_advance(self):
         def stopped(slot,*args):
             self.book(slot)

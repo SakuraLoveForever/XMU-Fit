@@ -1142,7 +1142,7 @@ class App(tk.Tk):
                 else:reasons.add("等待下一轮核对")
         order = ("预约尝试暂时失败", "本轮尝试已取消", "场次状态未知", "接口未返回匹配场次",
                  "暂无名额", "教学占用", "场次未开放", "备选时段尚未启用",
-                 "已到开场前截止时间", "未选择时段", "等待下一轮核对")
+                 "已有订单未核销或状态待核对", "已到开场前截止时间", "未选择时段", "等待下一轮核对")
         labels = [reason for reason in order if reason in reasons]
         if len(labels) > 1:
             return "、".join("部分"+label for label in labels)
@@ -1170,11 +1170,17 @@ class App(tk.Tk):
                     self.send_notices()
                 return
             if state:
-                self.completed_dates.add(day)
+                uncertain = state == 'unknown' or 'unknown' in sport_states.values()
+                if uncertain:
+                    self._round_outcomes[day] = "已有订单未核销或状态待核对"
+                    self.features.stopped.add(day)
+                    self.features.record_task(day, "stopped")
+                else:
+                    self.completed_dates.add(day)
                 reason = ('、'.join(f"{tm}（{'结果待核对' if value == 'unknown' else '有效预约'}）" for tm,value in sport_states.items()) if sport_states else '本地提交结果待核对' if state == 'unknown' else '本地已有成功预约')
                 court = getattr(self.client, 'court', None)
                 sport = court.get('project_name', '当前运动') if isinstance(court, dict) else '当前运动'
-                logger.info("跳过已有预约 date=%s sport=%s reason=%s", day, sport, reason)
+                logger.info("保留预约防重 date=%s sport=%s reason=%s", day, sport, reason)
                 continue
             selected = self.task_rule(day)
             times = self.task_times(day)
@@ -1218,7 +1224,7 @@ class App(tk.Tk):
                 return
         if all(day in self.completed_dates or day in self.features.stopped for day in dates):
             if self.task_mode != "scheduled" and self.features.continuous.get():
-                self.status.set("当前目标日已完成，等待跨日或下一计划")
+                self.status.set("当前目标日已完成或停止，请核对官方预约记录，等待跨日或下一计划")
                 self.timer = self.after(60000,self.poll)
                 if self.pending:self.send_notices()
                 return
@@ -1226,6 +1232,8 @@ class App(tk.Tk):
             self.features.snapshot(stopped=True)
             if all(day in self.completed_dates for day in dates):
                 self.status.set("所选日期均已完成或已有防重记录，请核对官方预约记录")
+            elif any(self._round_outcomes.get(day) == "已有订单未核销或状态待核对" for day in dates):
+                self.status.set("存在未核销或状态待核对订单，已保留防重并停止对应日期")
             elif any(self._round_outcomes.get(day) == "已到开场前截止时间" for day in dates):
                 remaining = [day for day in dates if day not in self.completed_dates]
                 if all(self._round_outcomes.get(day) == "已到开场前截止时间" for day in remaining):

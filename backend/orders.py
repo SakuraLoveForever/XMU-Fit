@@ -232,10 +232,12 @@ def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_o
             new_ids += 1
             seen.add(identity)
             state = _state(raw)[0]
-            if not full and monitor_ids is not None and state == 'cancelled' and order_id in monitor_ids:
+            if not full and monitor_ids is not None and order_id in monitor_ids:
+                # The list header can remain active or become 未核销 after a
+                # detail was cancelled. Persisted locks always need live details.
                 if recent_order_limit is not None:
                     targeted_unlock = True
-                else:
+                elif state in ('cancelled', 'ended', 'unknown'):
                     full = True
             # 未核销 remains unknown for cancellation conflict checks. It is
             # never converted into an ended/cancelled order.
