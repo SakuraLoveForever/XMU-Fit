@@ -135,7 +135,14 @@
   </tr>
 </table>
 
-<sub>以上均为最新版本实机渲染截图（离线模拟数据），点击任意图片可放大查看高清原图。</sub>
+<br />
+
+<a href="docs/images/queue-success.jpg"><img src="docs/images/queue-success.jpg" alt="多任务队列实测预约成功" /></a><br />
+<sub><strong>实机抢场成功回执（多任务队列依次命中翔安校区羽毛球场与健身房）</strong></sub>
+
+<br />
+
+<sub>以上模块截图为最新版本实机渲染（离线模拟数据），末图为真实环境预约成功记录；点击任意图片可放大查看原图。</sub>
 
 </div>
 
