@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.13",
+  "id": "v1.1.14",
   "enabled": true,
-  "version": "1.1.13",
-  "title": "发现新版本 v1.1.13",
-  "message": "• 预约详情可查看入场二维码，等待时侧栏保持展开。\n• 羽毛球预约可选相邻时段作为备选，默认关闭。\n• 自动预约减少重复查询，支持查看历史日志和各阶段耗时。",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.13"
+  "version": "1.1.14",
+  "title": "发现新版本 v1.1.14",
+  "message": "本次更新\n• 收起到系统托盘时暂停界面动画和时钟刷新，还原后继续显示",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.14"
 }
