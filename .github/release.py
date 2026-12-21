@@ -1,4 +1,5 @@
 """Plan one version for both builds and publish only verified release assets."""
+import base64
 import hashlib
 import json
 import os
@@ -130,6 +131,84 @@ def publish(version):
     subprocess.run(["gh", "release", "create", tag, *files, "--repo", repo,
                     "--target", sha, "--latest", "--title", title,
                     "--notes", notes], check=True)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as stream:
+            stream.write("published=true\n")
+
+
+def update_notice(version, repo):
+    """Build the plain-text summary accepted by existing NoticeCenter clients."""
+    changes, _ = version_changes(version)
+    points = []
+    for line in changes.splitlines():
+        if not line.startswith("- "):
+            continue
+        text = line[2:].strip()
+        bold = re.match(r"\*\*(.+?)\*\*", text)
+        text = bold[1] if bold else re.split(r"[。！？]", text, maxsplit=1)[0]
+        text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+        text = text.replace("`", "").strip("。 ")
+        if text:
+            points.append(text)
+    # Use complete short titles or sentences. Long entries stay in the full
+    # release notes rather than getting cut in the middle of a sentence.
+    brief = [point for point in points if len(point) <= 80][:6]
+    message = "本次更新\n" + "\n".join(f"• {point}" for point in brief)
+    if len(brief) < len(points):
+        message += "\n更多改进请查看更新详情。"
+    return dict(id="v" + version, enabled=True, version=version,
+                title=f"发现新版本 v{version}", message=message,
+                url=f"https://github.com/{repo}/releases/tag/v{version}")
+
+
+def github_json(repo, path, *, method="GET", payload=None):
+    args = ["gh", "api", "--method", method, f"repos/{repo}/{path}"]
+    kwargs = dict(check=True, text=True, encoding="utf-8", capture_output=True)
+    if payload is not None:
+        args += ["--input", "-"]
+        kwargs["input"] = json.dumps(payload, ensure_ascii=False)
+    result = subprocess.run(args, **kwargs)
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def announce(version):
+    """Publish an announcement only after the downloadable release is public."""
+    repo = os.environ["GITHUB_REPOSITORY"]
+    notice = update_notice(version, repo)
+    latest = github_json(repo, "releases/latest")
+    if latest.get("draft") or latest.get("prerelease") or not latest.get("published_at"):
+        raise ValueError("Update announcements require a public stable release")
+    tag = latest.get("tag_name", "")
+    if tag != "v" + version:
+        if re.fullmatch("v" + VERSION_PATTERN, tag) and tuple(map(int, tag[1:].split("."))) > tuple(map(int, version.split("."))):
+            print("A newer release is available. Skipping this announcement.")
+            return
+        raise ValueError("The requested version is not the latest public release")
+    required = {f"XMU-Fit-v{version}-Windows-x64{suffix}" for suffix in (".zip", ".sha256")}
+    available = {asset.get("name") for asset in latest.get("assets", [])
+                 if asset.get("state") == "uploaded" and asset.get("size", 0) > 0}
+    if not required <= available:
+        raise ValueError("The release download and checksum must exist before announcing")
+    path = "contents/docs/update-notice.json"
+    current = github_json(repo, path + "?ref=main")
+    previous = json.loads(base64.b64decode(current["content"]).decode("utf-8"))
+    old_version = str(previous.get("version") or "").removeprefix("v")
+    if old_version and not re.fullmatch(VERSION_PATTERN, old_version):
+        raise ValueError("Cannot safely compare the existing announcement version")
+    if old_version and tuple(map(int, old_version.split("."))) > tuple(map(int, version.split("."))):
+        print("A newer announcement is available. Skipping this announcement.")
+        return
+    if previous != notice:
+        content = json.dumps(notice, ensure_ascii=False, indent=2) + "\n"
+        # The file SHA makes a concurrent update fail instead of overwriting it.
+        github_json(repo, path, method="PUT", payload=dict(
+            branch="main", sha=current["sha"],
+            message=f"docs: 发布 v{version} 客户端更新公告 [skip release]",
+            content=base64.b64encode(content.encode("utf-8")).decode("ascii")))
+    # GITHUB_TOKEN commits do not start Pages automatically. Explicitly build
+    # the existing legacy main/docs site, including on an idempotent retry.
+    github_json(repo, "pages/builds", method="POST")
+    print(f"Update announcement v{version} saved; GitHub Pages build requested.")
 
 
 if __name__ == "__main__":
@@ -148,8 +227,10 @@ if __name__ == "__main__":
         stamp(version)
     elif args == ["publish", version]:
         publish(version)
+    elif args == ["announce", version]:
+        announce(version)
     elif args == ["notes"] or (len(args) == 2 and args[0] == "notes" and re.fullmatch(VERSION_PATTERN, args[1])):
         print(release_notes(args[1] if len(args) == 2 else version,
                             os.environ.get("GITHUB_REPOSITORY", "SakuraLoveForever/XMU-Fit")))
     else:
-        raise SystemExit("Expected plan, version, stamp [VERSION], publish VERSION or notes [VERSION]; stamp/publish must match VERSION")
+        raise SystemExit("Expected plan, version, stamp [VERSION], publish VERSION, announce VERSION or notes [VERSION]; stamp/publish/announce must match VERSION")

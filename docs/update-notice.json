@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.9",
+  "id": "v1.1.13",
   "enabled": true,
-  "version": "1.1.9",
-  "title": "发现新版本 v1.1.9",
-  "message": "本次更新修复了取消后无法重新预约、待核对订单显示为任务完成的问题。\n\n1. 学校确认取消后，自动预约会解除对应场次的防重限制，允许当天重新预约。\n2. 遇到未核销或状态待核对的订单，程序会保留防重并停止对应日期的任务，另一天仍可正常预约。",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.9"
+  "version": "1.1.13",
+  "title": "发现新版本 v1.1.13",
+  "message": "• 预约详情可查看入场二维码，等待时侧栏保持展开。\n• 羽毛球预约可选相邻时段作为备选，默认关闭。\n• 自动预约减少重复查询，支持查看历史日志和各阶段耗时。",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.13"
 }

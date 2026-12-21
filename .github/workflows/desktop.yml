@@ -189,6 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pages: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -199,6 +200,12 @@ jobs:
           path: packages
           merge-multiple: true
       - name: Verify packages and publish the tested commit
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/release.py publish ${{ needs.version.outputs.version }}
+      - name: Announce the published update to existing clients
+        if: steps.publish.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release.py announce ${{ needs.version.outputs.version }}
