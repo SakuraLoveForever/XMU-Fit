@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import TestMode from "./TestMode";
+import { receiptKey, resolveReceipt } from "./orderSelection";
 import { QRCodeSVG } from "qrcode.react";
 import LiveText from "./LiveText";
 import {
@@ -432,20 +433,26 @@ function Plan({ s, run, busy }) {
 function Orders({ s, run, busy }) {
   const o = s.orders || {};
   const records = o.records || [];
-  const [detailIdx, setDetailIdx] = useState(null);
+  const [detailOrder, setDetailOrder] = useState(null);
   const [cancelIdx, setCancelIdx] = useState(null);
-  const selectedOrder = detailIdx !== null ? records[detailIdx] : null;
+  const selectedOrder = resolveReceipt(detailOrder, records, o.loading);
 
-  useEffect(() => { setDetailIdx(null); setCancelIdx(null); }, [JSON.stringify(records)]);
+  useEffect(() => { setCancelIdx(null); }, [JSON.stringify(records)]);
+  useEffect(() => {
+    if (!detailOrder) return;
+    if (!selectedOrder) setDetailOrder(null);
+    else if (receiptKey(selectedOrder) !== receiptKey(detailOrder)) setDetailOrder(selectedOrder);
+  }, [JSON.stringify(records), o.loading]);
+  useEffect(() => { setDetailOrder(null); }, [o.kind, o.page, s.has_session, o.scope_key]);
   useEffect(() => {
     if (s.has_session && !s.offline && !s.verify && !s.cancelling && !o.loading) run("orders_open");
   }, [s.has_session]);
   useEffect(() => {
-    if (detailIdx === null) return;
-    const onKey = (e) => { if (e.key === "Escape") setDetailIdx(null); };
+    if (detailOrder === null) return;
+    const onKey = (e) => { if (e.key === "Escape") setDetailOrder(null); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [detailIdx]);
+  }, [detailOrder]);
 
   const tilt = (el, e) => {
     if (document.querySelector(".shell")?.dataset.reduce === "true") return;
@@ -531,7 +538,7 @@ function Orders({ s, run, busy }) {
                 </div>
 
                 <div className="hp-foot">
-                  <button type="button" className="hp-detail-btn" onClick={() => setDetailIdx(i)}>
+                  <button type="button" className="hp-detail-btn" onClick={() => setDetailOrder(r)}>
                     预约详情与二维码 →
                   </button>
                   {r.cancel_key ? (
@@ -583,14 +590,14 @@ function Orders({ s, run, busy }) {
       )}
 
       {selectedOrder && (
-        <div className="drawer-backdrop" onClick={() => setDetailIdx(null)}>
+        <div className="drawer-backdrop" onClick={() => setDetailOrder(null)}>
           <div className="slide-drawer" style={{ width: "min(380px, 94vw)" }} role="dialog" aria-label="官方预约回执核对" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-head">
               <div>
                 <h3>官方预约回执核对</h3>
                 <p>{selectedOrder.venue || "健身房"} · {selectedOrder.status}</p>
               </div>
-              <button aria-label="关闭详情" onClick={() => setDetailIdx(null)}><X size={15} /></button>
+              <button aria-label="关闭详情" onClick={() => setDetailOrder(null)}><X size={15} /></button>
             </div>
             <div className="drawer-body">
               <div className="v-recess receipt-box">
@@ -616,7 +623,7 @@ function Orders({ s, run, busy }) {
               </p>
             </div>
             <div className="drawer-foot">
-              <button className="v-reactor" onClick={() => setDetailIdx(null)}>关闭详情</button>
+              <button className="v-reactor" onClick={() => setDetailOrder(null)}>关闭详情</button>
             </div>
           </div>
         </div>

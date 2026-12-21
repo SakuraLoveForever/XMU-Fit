@@ -48,10 +48,15 @@ b.run()
     def test_01b_nonempty_official_order_public_details(self):
         state=self.request('snapshot')
         record=state['orders']['records'][0]
+        self.assertRegex(state["orders"]["scope_key"], r"^[0-9a-f]{64}$")
+        self.assertEqual(state["orders"]["scope_key"], self.request("snapshot")["orders"]["scope_key"])
         self.assertIn('翔安健身房',record['details'])
         self.assertEqual(record['status'],'有效')
-        self.assertEqual(set(record),{'date','week','time','campus','venue','status','details','cancel_key'})
+        self.assertEqual(set(record),{'date','week','time','campus','venue','status','details','cancel_key','qr_payload','display_key','order_key'})
         self.assertRegex(record["cancel_key"],r"^[0-9a-f]{64}$")
+        self.assertRegex(record["display_key"],r"^[0-9a-f]{64}$")
+        self.assertRegex(record["order_key"],r"^[0-9a-f]{64}$")
+        self.assertEqual(record["qr_payload"], "")
         self.assertIn("error",self.request("order_cancel",key=record["cancel_key"]))
         for private in ('private-order-id','private-order-number','private-area'):
             self.assertNotIn(private,json.dumps(state))

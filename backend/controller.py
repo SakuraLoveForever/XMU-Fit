@@ -247,7 +247,7 @@ class Bridge:
         self.sports.sync()
         from booking import DEFAULT_COURT
         court = a.client.court if hasattr(a.client,"court") and isinstance(a.client.court,dict) else DEFAULT_COURT
-        records=[dict(cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details,qr_payload=r.qr_payload if r.state == 'active' and not orders.loading else '') for r in getattr(orders,'visible',())]
+        records=[dict(display_key=self.sports.display_token(r),order_key=self.sports.display_token(r,order_only=True),cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details,qr_payload=r.qr_payload if r.state == 'active' and not orders.loading else '') for r in getattr(orders,'visible',())]
         settings={k:getattr(f,k).get() for k in SETTING_FIELDS}
         settings["recovery_status"] = getattr(self, "recovery_status", "")
         hub=f.channel_hub
@@ -269,7 +269,7 @@ class Bridge:
             court=court,catalog=self.sports.directory,cancelling=self.sports.cancelling,presets=self.sports.templates(),
             daily_limit=a.daily_limit() if a.client else True,
             slots=[dict(locked=a.slot_locks.get(s.date,{}).get(s.time,""),paid=s.price!=0,date=s.date,time=s.time,remaining=s.remaining,selected=s.selected,max_count=s.max_count,occupation=s.occupation,label=s.availability_label,area_name=s.area_name) for s in a.slots],
-            queue=self.tasks.snapshot(),plan=plan,orders={'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
+            queue=self.tasks.snapshot(),plan=plan,orders={'scope_key':self.sports.receipt_scope(),'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
             stats={'text':f.stats_view.text.get('1.0','end-1c'),'days':f.stats_view.days,'retention':f.stats_view.retention.get()},settings=settings,
             logs=log_texts,log_rows={key:parse_logs(value) for key,value in log_texts.items()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
             diagnostics={'running':bool(self._diag and self._diag.running),'records':[{'time':time.strftime('%H:%M:%S',time.localtime(r.timestamp)),'host':r.host,'elapsed_ms':round(r.elapsed_ms,1),'state':r.state} for r in (list(self._diag.records) if self._diag else [])]},

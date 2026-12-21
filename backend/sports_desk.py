@@ -45,6 +45,17 @@ class SportsDesk:
             return ""
         return hmac.new(self.key,repr(row).encode(),hashlib.sha256).hexdigest()
 
+    def display_token(self, row, *, order_only=False):
+        if not row.order_id or not row.order_num:
+            return ""
+        identity = ("receipt", row.order_id, row.order_num)
+        if not order_only:
+            identity += (row.date, row.time, row.stadium_id, row.venue_id, row.area_id)
+        return hmac.new(self.key, repr(identity).encode(), hashlib.sha256).hexdigest()
+
+    def receipt_scope(self):
+        return hmac.new(self.key, b"receipt-account", hashlib.sha256).hexdigest()
+
     def catalog(self, action, request):
         self.sync()
         a, client, d = self.app, self.client, self.directory

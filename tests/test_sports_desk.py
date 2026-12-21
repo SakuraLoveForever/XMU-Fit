@@ -14,6 +14,27 @@ import test_gui
 class SportsDeskTests(unittest.TestCase):
     tearDown = test_gui.WindowTests.tearDown
 
+    def test_receipt_identity_is_stable_and_bound_to_order_and_session(self):
+        key = self.desk.display_token(self.row)
+        updated = replace(self.row, state="cancelled", status_text="已取消", qr_payload="")
+        self.assertEqual(self.desk.display_token(updated), key)
+        self.assertEqual(self.desk.display_token(replace(self.row, qr_payload="new-code")), key)
+        self.assertNotEqual(self.desk.display_token(replace(self.row, area_id="24")), key)
+        self.assertNotEqual(self.desk.display_token(replace(self.row, order_num="other")), key)
+        self.assertEqual(self.desk.display_token(self.row, order_only=True),
+                         self.desk.display_token(replace(self.row, date="", time="", area_id=""), order_only=True))
+        self.assertNotIn("private-number", key)
+        self.assertEqual(self.desk.display_token(replace(self.row, order_num="")), "")
+
+    def test_receipt_scope_tracks_client_identity_and_ignores_status_labels(self):
+        scope = self.desk.receipt_scope()
+        self.app.account.configure(text="登录有效，最近验证 12:34")
+        self.desk.sync()
+        self.assertEqual(self.desk.receipt_scope(), scope)
+        self.app.client = object()
+        self.desk.sync()
+        self.assertNotEqual(self.desk.receipt_scope(), scope)
+
     def setUp(self):
         test_gui.WindowTests.setUp(self)
         test_gui.WindowTests.sync_worker(self)
