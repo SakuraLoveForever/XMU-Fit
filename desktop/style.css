@@ -1590,3 +1590,10 @@ main.locked-main {
     .v-slot .v-quick, .set-tabs button { padding-inline: 5px; }
   }
 }
+
+/* The native tray state pauses visuals without suspending state polling. */
+html[data-ui-hidden="true"] *,
+html[data-ui-hidden="true"] *::before,
+html[data-ui-hidden="true"] *::after {
+  animation-play-state: paused !important;
+}

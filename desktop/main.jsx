@@ -100,9 +100,10 @@ const canQueue = (s) => s.draining && !s.queued_action && !s.submitting && !s.mo
 const testWait = (s) =>
   s.test_processing ? "核对测试订单" : !s.test_mode && s.test_blocking > 0 ? "等待自动取消" : "";
 
-function AtomicClock({ reduce }) {
+function AtomicClock({ reduce, trayHidden }) {
   const ref = useRef(null);
   useEffect(() => {
+    if (trayHidden) return;
     const tick = () => {
       if (!ref.current) return;
       const bj = new Date(Date.now() + 8 * 3600000);
@@ -115,7 +116,7 @@ function AtomicClock({ reduce }) {
     tick();
     const id = setInterval(tick, reduce ? 1000 : 100);
     return () => clearInterval(id);
-  }, [reduce]);
+  }, [reduce, trayHidden]);
   return <span ref={ref} className="hero-clock" aria-hidden="true">00:00:00.0</span>;
 }
 
@@ -500,7 +501,7 @@ function RecentOrderLimit({ s, send }) {
   );
 }
 
-function Lobby({ s, send, go, reduce, queueActive }) {
+function Lobby({ s, send, go, reduce, queueActive, trayHidden }) {
   const [confirmSlot, setConfirmSlot] = useState(null);
   const mode = badmintonMode(s);
   const dailyLimit = s.daily_limit !== false;
@@ -639,7 +640,7 @@ function Lobby({ s, send, go, reduce, queueActive }) {
                 <span>BEIJING ATOMIC</span>
                 <span className={s.monitoring ? "is-live" : ""}>{s.monitoring ? "SCAN" : "READY"}</span>
               </div>
-              <AtomicClock reduce={reduce} />
+              <AtomicClock reduce={reduce} trayHidden={trayHidden} />
               <div className="orbital-sub">
                 <span>{s.poll_seconds}s 周期</span>
                 <span>OCR {s.settings?.prewarm ? "ONNX" : "LAZY"}</span>
@@ -776,6 +777,11 @@ function App() {
   const [wakeMode, setWakeMode] = useState("ac");
   const [wakeRun, setWakeRun] = useState(0);
   const reducedNow = reduce || !!s?.verifyReduce;
+  const trayHidden = !browserMode && s?.ui?.visible === false;
+  useEffect(() => {
+    document.documentElement.dataset.uiHidden = String(trayHidden);
+    return () => { delete document.documentElement.dataset.uiHidden; };
+  }, [trayHidden]);
 
   const playWake = (nextMode = wakeMode) => {
     const el = shellRef.current;
@@ -1104,7 +1110,7 @@ function App() {
           <main ref={main} className="locked-main">
             <div className="content" key={page}>
               {page === "home" ? (
-                <Lobby s={controls} send={send} go={go} reduce={reducedNow} queueActive={queueActive} />
+                <Lobby s={controls} send={send} go={go} reduce={reducedNow} queueActive={queueActive} trayHidden={trayHidden} />
               ) : page === "queue" ? (
                 <QueuePage key={s.queue?.version} s={s} send={send} go={go} />
               ) : page === "logs" ? (
