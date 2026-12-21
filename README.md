@@ -37,9 +37,9 @@
 
 ## 视频介绍
 
-[![XMU FIT 软件宣传片封面，点击打开 MP4](docs/images/xmu-fit-video.jpg)](docs/videos/xmu-fit.mp4)
+https://github.com/user-attachments/assets/fce3add4-5a06-440e-8f74-9d0c41ed2b73
 
-[▶ 观看 XMU FIT 软件宣传片](docs/videos/xmu-fit.mp4) · 1 分钟 · 1080p · MP4（约 23 MB）
+[下载高清原片](docs/videos/xmu-fit.mp4?raw=true) · 1 分钟 · 1080p · MP4（约 23 MB）
 
 想约明晚七点的羽毛球场？跟着视频选好校区和时段，设置自动预约，再到「我的预约」确认场地和时间。
 
