@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Dict, Any, Optional, List, Tuple
 from xdty_booking.api.client import ApiClient
 from xdty_booking.api.client import ServerBackoff
-from requests import HTTPError
+from requests import HTTPError, ReadTimeout
 from xdty_booking.core.models import IntervalResponse
 
 from diagnostics import logger
@@ -209,8 +209,20 @@ class XdtyApi:
         """获取场馆详细信息并初始化服务端 Session 的场馆上下文"""
         self._warmed_stadium = None
         self._warmed_generation = None
-        resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id}, timeout=(2, 3))
+        generation = self.client.session_generation
+        key = (stadium_id, generation)
+        try:
+            resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id}, timeout=(2, 3))
+        except ReadTimeout:
+            if generation == self.client.session_generation and key in getattr(self, '_known_contexts', ()):
+                stamp = time.monotonic()
+                self._query_warm_retry_after = {k: v for k, v in getattr(self, '_query_warm_retry_after', {}).items()
+                                                if k[1] == generation and v > stamp}
+                self._query_warm_retry_after[key] = stamp + 30
+                logger.info('场馆详情读取超时，已初始化场馆的余量查询将在30秒内先行，提交仍需激活场馆')
+            raise
         data = _read_json(resp)
+        getattr(self, '_query_warm_retry_after', {}).pop(key, None)
         self._warmed_stadium = stadium_id if isinstance(data, dict) and data.get("status") == 1 else None
         self._warmed_generation = self.client.session_generation
         if self._warmed_stadium is not None:
@@ -220,6 +232,10 @@ class XdtyApi:
         return data
 
     def can_query_without_warm(self, stadium_id):
+        key = (stadium_id, self.client.session_generation)
+        if (key in getattr(self, '_known_contexts', ())
+                and getattr(self, '_query_warm_retry_after', {}).get(key, 0) > time.monotonic()):
+            return True
         if getattr(self, '_requires_context_generation', None) == self.client.session_generation:
             return self._warmed_stadium == stadium_id and self._warmed_generation == self.client.session_generation
         return (stadium_id, self.client.session_generation) in getattr(self, '_known_contexts', ())
@@ -247,6 +263,8 @@ class XdtyApi:
         res_json = _read_json(resp)
         # 若服务端 Session 尚未初始化该场馆上下文导致“参数错误”，自动补调 getStadiumDetails 激活上下文并重试
         if isinstance(res_json, dict) and res_json.get("status") == 0 and "参数错误" in str(res_json.get("info", "")):
+            key = (stadium_id, self.client.session_generation)
+            getattr(self, '_query_warm_retry_after', {}).pop(key, None)
             self._requires_context_generation = self.client.session_generation
             logger.info(f"getInterval 提示参数错误，自动调用 getStadiumDetails({stadium_id}) 激活服务端会话上下文并重试...")
             self._warmed_stadium = None
@@ -269,6 +287,8 @@ class XdtyApi:
                 )
                 return IntervalResponse.from_dict(_read_json(retry_resp))
             except Exception:
+                # A rejected probe must restore strict activation even if its repair times out.
+                getattr(self, '_query_warm_retry_after', {}).pop(key, None)
                 logger.warning('自动激活场馆上下文暂未完成')
                 raise
 

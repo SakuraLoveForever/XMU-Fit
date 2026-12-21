@@ -19,6 +19,36 @@ def api_for(pages):
     return api
 
 class OrdersTests(unittest.TestCase):
+    def test_display_qr_is_per_active_session_and_opt_in(self):
+        api = api_for([[raw()], []])
+        api.order_details.return_value = {'status': 1, 'data': {'qrcode': 'private-token', 'details': [
+            {'status': 1, 'details_id': 'session-a'}, {'status': '1', 'details_id': 42},
+            {'status': 2, 'details_id': 'used'}, {'status': 3, 'details_id': 'cancelled'},
+            {'details_id': 'unknown'}, {'status': 1}]}}
+        records = fetch_orders(api, include_qr=True).records
+        self.assertEqual([r.qr_payload for r in records], ['session-a|private-token', '42|private-token', '', '', '', ''])
+        self.assertNotIn('private-token', repr(records))
+        self.assertNotIn('private-token', records[0].public_details)
+        api.my_subscribe.side_effect = [{'status': 1, 'data': [raw()]}, {'status': 1, 'data': []}]
+        self.assertTrue(all(not r.qr_payload for r in fetch_orders(api).records))
+        self.assertEqual(api.order_details.call_count, 2)
+
+    def test_display_qr_invalid_or_inactive_and_never_saved(self):
+        for token in (None, '', {}, True, 'x' * 2049, '码' * 400, '\ud800'):
+            api = api_for([[raw()], []])
+            api.order_details.return_value = {'status': 1, 'data': {'qrcode': token, 'details': [{'status': 1, 'details_id': 'a'}]}}
+            self.assertEqual(fetch_orders(api, include_qr=True).records[0].qr_payload, '')
+        api = api_for([[raw(status=3)], []])
+        api._uid = 'user'
+        api.client.base_url = 'test'
+        api.order_details.return_value = {'status': 1, 'data': {'qrcode': 'private-token', 'details': [{'status': 1, 'details_id': 'a'}]}}
+        saved = {}
+        snap = fetch_orders(api, include_qr=True, saved_history=saved)
+        self.assertEqual(snap.records[0].qr_payload, '')
+        self.assertTrue(saved)
+        self.assertNotIn('qr_payload', repr(saved))
+        self.assertNotIn('private-token', repr(saved))
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.path=Path(self.tmp.name)/'test.sqlite3'

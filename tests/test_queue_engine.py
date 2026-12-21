@@ -66,6 +66,37 @@ class QueueTests(unittest.TestCase):
             self.save()
         self.assertEqual(self.rows(), original)
 
+    def test_adjacent_option_default_validation_and_restart(self):
+        self.save({})
+        self.assertFalse(self.rows()[0]['adjacent_times'])
+        self.assertFalse(self.rows()[0]['supports_adjacent_times'])
+        for value in (True, 1, 'true'):
+            with self.assertRaises(ValueError):
+                self.save(dict(adjacent_times=value))
+        self.sports.saved['p']['court'].update(category_id='3', badminton_mode='time')
+        self.save(dict(adjacent_times=True))
+        row, = self.rows()
+        self.assertTrue(row['supports_adjacent_times'])
+        restarted = QueueEngine(self.app, self.sports)
+        self.assertTrue(restarted.snapshot()['tasks'][0]['adjacent_times'])
+        restarted.command('queue_start', {})
+        self.assertTrue(restarted.tick(NOW)['adjacent_times'])
+
+    def test_legacy_default_save_keeps_failure_and_changed_option_clears_it(self):
+        self.sports.saved['p']['court'].update(category_id='3', badminton_mode='time')
+        self.save({})
+        data = self.app.settings['booking_queues']['A']
+        task, = data['tasks']
+        del task['adjacent_times']
+        data['results'][DAY] = {task['id']:dict(status='failed', message='原失败')}
+        self.engine.command('queue_save', dict(tasks=self.rows()))
+        self.assertIn(task['id'], data['results'][DAY])
+        self.assertEqual(self.rows()[0]['status'], 'failed')
+        row, = self.rows()
+        row['adjacent_times'] = True
+        self.engine.command('queue_save', dict(tasks=[row]))
+        self.assertEqual(self.rows()[0]['status'], 'waiting')
+
     def test_frozen_court_and_account_isolation(self):
         self.save({})
         row, = self.rows()
@@ -136,6 +167,25 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.engine.tick(NOW + timedelta(seconds=6)))
         self.assertEqual(self.rows()[0]["status"], "skipped")
         self.assertFalse(self.engine.running)
+
+    def test_three_slow_tasks_all_run_before_any_retry_and_oldest_due_retries_first(self):
+        first, second, third = self.save({}, {}, {})
+        self.command('start')
+        selected = []
+        for seconds in (0, 20, 40, 60, 80, 100):
+            moment = NOW + timedelta(seconds=seconds)
+            selected.append(self.engine.tick(moment)['id'])
+            self.engine.finish('retry', '读取超时', moment + timedelta(seconds=20))
+        self.assertEqual(selected, [first, second, third, first, second, third])
+
+    def test_fair_retry_keeps_user_order_for_equal_due_times(self):
+        first, second, third = self.save({}, {}, {})
+        self.command('start')
+        for expected in (first, second, third):
+            self.assertEqual(self.engine.tick(NOW)['id'], expected)
+            self.engine.finish('retry', '无余量')
+        self.assertIsNone(self.engine.tick(NOW + timedelta(seconds=4)))
+        self.assertEqual(self.engine.tick(NOW + timedelta(seconds=5))['id'], first)
 
     def test_default_backup_gets_own_window_then_first_success_stops_backups(self):
         first, second, backup, other = self.save({}, dict(time="07:01"),

@@ -175,7 +175,7 @@ class DesktopFeatures:
                 client.set_session_token(snapshot.sid)
                 if hasattr(self.app, 'test_cancellations'):
                     self.app.test_cancellations.restore_order_links(booking)
-                result = fetch_orders(XdtyApi(client,snapshot.uid),progress=progress,on_records=on_records,
+                result = fetch_orders(XdtyApi(client,snapshot.uid),progress=progress,on_records=on_records, include_qr=True,
                                     monitor_ids=set() if active_only else None,
                                     saved_history=None if active_only else details,
                                     reuse_saved=not active_only,

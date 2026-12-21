@@ -54,6 +54,12 @@ def _schedule(row, defaults):
     priority = row.get("priority", defaults.get("priority", "latest"))
     if priority not in ("latest", "earliest"):
         raise ValueError("请检查时段优先级")
+    adjacent = row.get('adjacent_times', defaults.get('adjacent_times', False))
+    if type(adjacent) is not bool:
+        raise ValueError('请检查附近时段设置')
+    court = defaults.get('court', {})
+    if adjacent and (str(court.get('category_id')) != '3' or court.get('badminton_mode', 'time') != 'time'):
+        raise ValueError('附近时段仅支持羽毛球按时段预约')
     times = [] if defaults["any_time"] else row.get("times", defaults.get("times", []))
     if not isinstance(times, list) or not (times or defaults["any_time"]):
         raise ValueError("请至少选择一个入场时段")
@@ -63,7 +69,7 @@ def _schedule(row, defaults):
             raise ValueError("时段应为 HH:MM-HH:MM，且结束时间晚于开始时间")
     return dict(enabled=enabled, mode=mode, date=day, weekdays=sorted(set(days)),
                 skip=sorted(set(skip)), time=clock, advance=advance,
-                times=list(dict.fromkeys(times)), priority=priority, fallback=fallback)
+                times=list(dict.fromkeys(times)), priority=priority, fallback=fallback, adjacent_times=adjacent)
 
 
 def _matches(task, day):
@@ -197,6 +203,9 @@ class QueueEngine:
         recent = sorted(data["results"], reverse=True)
         for task in data["tasks"]:
             row = {k: deepcopy(v) for k, v in task.items() if k != "court"}
+            row['adjacent_times'] = task.get('adjacent_times', False)
+            row['supports_adjacent_times'] = (str(task['court'].get('category_id')) == '3'
+                                               and task['court'].get('badminton_mode', 'time') == 'time')
             row.update(status="waiting", message="")
             if task["mode"] == "once" and task["date"] in task["skip"]:
                 row.update(status="skipped", message="已跳过该入场日")
@@ -257,7 +266,8 @@ class QueueEngine:
             if "daily_limit" in source:
                 task["daily_limit"] = source["daily_limit"]
             task.update(id=key or token_hex(12), preset=preset, **_schedule(row, source))
-            if previous and {k:v for k,v in previous.items() if k != "minutes"} != task:
+            if previous and {**{k:v for k,v in previous.items() if k != "minutes"},
+                             'adjacent_times': previous.get('adjacent_times', False)} != task:
                 # Editing an expired window must not invalidate an order or an uncertain attempt.
                 for records in results.values():
                     if records.get(key, {}).get("status") in ("failed", "skipped"):
@@ -367,9 +377,11 @@ class QueueEngine:
                         records[tid]["failed_at"] = deadline.isoformat()
                         self._failure_clocks[self.owner, tid, key] = (deadline, bound if bound is not None else monotonic_now)
                 elif (tid, key) not in self._next or effective_now >= self._next[tid, key]:
-                    candidates.append((task["fallback"], index, key, task, deadline, start, bound))
+                    attempted = tid in records
+                    due = self._next.get((tid, key), start) if attempted else now
+                    candidates.append((task["fallback"], attempted, due, index, key, task, deadline, start, bound))
         if candidates:
-            _, _, key, task, deadline, start, bound = min(candidates)
+            _, _, _, _, key, task, deadline, start, bound = min(candidates)
             return dict(task, date=key, deadline=deadline.isoformat(), _planned_start=start.isoformat(),
                         _deadline_monotonic=bound)
 

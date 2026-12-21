@@ -164,6 +164,10 @@ class ApiClient:
                                method, route, response.status_code, response.status_code == 429,
                                retry_after if retry_after is not None else "unknown")
             return response
-        except Exception:
-            logger.exception("HTTP请求失败 method=%s path=%s elapsed_ms=%.1f", method, route, (time.perf_counter()-started)*1000)
+        except Exception as error:
+            kind = ('connect_timeout' if isinstance(error, requests.ConnectTimeout) else
+                    'read_timeout' if isinstance(error, requests.ReadTimeout) else
+                    'timeout' if isinstance(error, requests.Timeout) else
+                    'connection_error' if isinstance(error, requests.ConnectionError) else 'request_error')
+            logger.exception("HTTP请求失败 method=%s path=%s error_kind=%s elapsed_ms=%.1f", method, route, kind, (time.perf_counter()-started)*1000)
             raise

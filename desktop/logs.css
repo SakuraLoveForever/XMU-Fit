@@ -5,6 +5,11 @@
   flex-direction: column;
   gap: 10px;
 }
+.log-history label { display:flex; align-items:center; gap:5px; }
+.log-history input { color:inherit; padding:4px; min-width:0; max-width:145px; }
+.log-history small { flex-basis:100%; color:#a6b0c8; }
+.log-history button:disabled { opacity:.45; cursor:default; }
+.log-mobile-details { display:none; }
 .log-topbar {
   border-radius: 16px;
   padding: 8px 14px;
@@ -224,4 +229,6 @@
 @media (max-width: 900px) {
   .logs-split { grid-template-columns: minmax(0, 1fr); }
   .log-inspector { display: none; }
+  .log-mobile-details { display:block; grid-column:1/-1; white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0; font:11px/1.5 Consolas,"Microsoft YaHei UI",monospace; }
+  .log-row.is-selected .log-message { white-space:normal; overflow-wrap:anywhere; }
 }

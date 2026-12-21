@@ -18,12 +18,17 @@ def _metric(message, field, chinese=''):
 def _summary(message, module):
     if module == '耗时':
         phase = re.search(r'\bphase=([a-z_]+)\b', message)
-        labels = dict(query_start='相对计划时间的查询发起偏差', query='查询完成时本轮累计耗时', prepare='校方预校验与获取验证码执行耗时',
+        labels = dict(query_start='本轮查询距计划时间（含重试）', query_first='首次查询相对计划时间的偏差',
+                      query_retry='重试前准备耗时', query='查询完成时本轮累计耗时', prepare='校方预校验与获取验证码执行耗时',
                       ocr='本地识别验证码执行耗时', solve='本地识别验证码执行耗时', total='本轮总耗时', round='本轮总耗时',
                       candidate='选定场次时本轮累计耗时', submit='提交预约执行耗时', login='登录检查执行耗时',
                       reconcile='核对预约记录', warm='准备场馆', captcha_fetch='获取验证码')
         sport = re.search(r'\bsport=(羽毛球|乒乓球|健身房|网球)(?=\s|$)', message)
         label = labels.get(phase[1] if phase else '', '预约阶段计时')
+        if phase and phase[1] == 'query_retry':
+            first = re.search(r'\bfirst=(\d{2}:\d{2}:\d{2}\.\d{3})(?=\s|$)', message)
+            if first:
+                label = f'重试（首查 {first[1]}）· 本轮准备耗时'
         return (sport[1] + ' · ' if sport else '') + label
     if module == '网络':
         path = re.search(r'\bpath=([^\s?]+)', message)
@@ -35,6 +40,10 @@ def _summary(message, module):
                           getStadiumList='场馆列表', getCategoryStadium='运动分类场馆')
             label = next((v for k, v in labels.items() if k.lower() == endpoint.lower()), '网络请求')
             suffix = ' · 请求失败' if '请求失败' in message else ' · 服务端要求退避' if '退避信号' in message else ''
+            kind = re.search(r'\berror_kind=(\w+)\b', message)
+            if kind:
+                suffix = ' · ' + dict(connect_timeout='连接超时', read_timeout='读取响应超时', timeout='请求超时',
+                                      connection_error='连接失败', request_error='请求失败').get(kind[1], '请求失败')
             return label + suffix
     if '场次查询成功' in message:
         count = re.search(r'\bcount=(\d+)', message)
@@ -77,6 +86,9 @@ def _summary(message, module):
     clean = re.sub(r'\b(?:type=\w+|in_flight=False|reason=)', '', clean)
     clean = clean.replace('in_flight=True', '仍有请求正在提交')
     clean = clean.replace('priority=latest', '较晚优先').replace('priority=earliest', '较早优先')
+    for field, label in (('available_times', '当日有余量时段'), ('locked_times', '已锁定目标时段'),
+                         ('targets', '目标时段'), ('selected', '选中时段'), ('error_type', '异常类型'), ('remaining', '余量')):
+        clean = re.sub(r'\b' + field + r'=', label + ' ', clean)
     return ' '.join(clean.split())
 
 
@@ -169,6 +181,12 @@ def _row(raw):
         message = re.sub(r'\b(?:status|count|available|elapsed_ms|interval_ms|date|time|attempt|interval_seconds)='
                          r'\S*\[已隐藏\]\S*', '', message).strip()
     module = _module(message)
+    if module == '网络' and '请求失败' in message and 'error_kind=' not in message:
+        # Older releases stored transport types only in the attached traceback.
+        historical = re.findall(r'^requests\.exceptions\.(ConnectTimeout|ReadTimeout|Timeout|ConnectionError):', raw, re.M)
+        if historical:
+            kind = dict(ConnectTimeout='connect_timeout', ReadTimeout='read_timeout', Timeout='timeout', ConnectionError='connection_error')[historical[-1]]
+            message += ' error_kind=' + kind
     code = re.search(r'\bHTTP\s+(\d{3})\b', message)
     if not code and module == '网络':
         code = re.search(r'\bstatus=(\d{3})\b', message)

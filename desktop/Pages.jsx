@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import TestMode from "./TestMode";
+import { QRCodeSVG } from "qrcode.react";
 import LiveText from "./LiveText";
 import {
   RefreshCw,
@@ -476,7 +477,7 @@ function Orders({ s, run, busy }) {
           </div>
           <span className="orders-meta" role="status">
             {o.cancel_message ? `${o.cancel_message} · ` : ""}
-            共 {o.total ?? records.length} 条 · <LiveText text={o.status || (o.loading ? "正在同步官方预约…" : "尚未核对官方记录")} />（不展示核销码）
+            共 {o.total ?? records.length} 条 · <LiveText text={o.status || (o.loading ? "正在同步官方预约…" : "尚未核对官方记录")} />
           </span>
         </div>
         <button className="btn-ghost" disabled={busy || s.cancelling} onClick={() => run("orders_refresh")}>
@@ -531,7 +532,7 @@ function Orders({ s, run, busy }) {
 
                 <div className="hp-foot">
                   <button type="button" className="hp-detail-btn" onClick={() => setDetailIdx(i)}>
-                    预约回执详情 →
+                    预约详情与二维码 →
                   </button>
                   {r.cancel_key ? (
                     cancelling ? (
@@ -598,9 +599,20 @@ function Orders({ s, run, busy }) {
                 <div><span>当前状态</span><b className="ok">{selectedOrder.status}</b></div>
                 <div><span>校区</span><b>{selectedOrder.campus || "—"}</b></div>
               </div>
+              <div className="receipt-qr" aria-label="预约入场二维码">
+                <h4>预约二维码</h4>
+                {!o.loading && selectedOrder.qr_payload ? (
+                  <>
+                    <QRCodeSVG value={selectedOrder.qr_payload} size={224} level="M" marginSize={4} title="本场次预约入场二维码" />
+                    <p>到场后凭此二维码入场，请勿转发。</p>
+                  </>
+                ) : (
+                  <p>{o.loading ? "正在同步官方记录，请稍候查看二维码。" : /有效|成功/.test(selectedOrder.status || "") ? "官方暂未提供此场次二维码，请刷新官方记录或使用学校官方小程序。" : "此预约当前无可用入场二维码。"}</p>
+                )}
+              </div>
               {selectedOrder.details && <div className="v-recess receipt-raw">{selectedOrder.details}</div>}
               <p className="receipt-note">
-                依据安全规范，桌面端仅展示核对状态，不显示身份标识、会话材料或入场核销码。改签请使用官方小程序。
+                二维码依据最近同步的官方场次生成。状态变化后请刷新官方记录，改签请使用官方小程序。
               </p>
             </div>
             <div className="drawer-foot">

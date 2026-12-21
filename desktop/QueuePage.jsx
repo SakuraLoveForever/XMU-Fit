@@ -17,12 +17,19 @@ const states = {
   recorded: "执行记录",
 };
 
+function allowsAdjacent(t) {
+  return typeof t.supports_adjacent_times === "boolean" ? t.supports_adjacent_times :
+    String(t.court?.category_id) === "3" &&
+    t.court?.badminton_mode !== "court" && !t.any_time;
+}
+
 function newTask(preset, defaultTime = "07:00", defaultAdvance = 1) {
   return {
     id: "",
     preset: preset.id,
     title: preset.title,
     detail: preset.detail,
+    court: preset.court,
     enabled: true,
     mode: "weekly",
     date: "",
@@ -35,6 +42,7 @@ function newTask(preset, defaultTime = "07:00", defaultAdvance = 1) {
     any_time: !!preset.any_time,
     daily_limit: preset.daily_limit,
     fallback: false,
+    adjacent_times: false,
   };
 }
 
@@ -92,6 +100,7 @@ function summary(t, nowMs) {
     schedule,
     t.priority === "earliest" ? "早场优先" : "晚场优先",
     t.daily_limit === false ? "允许多场" : t.daily_limit ? "每日一场" : "",
+    allowsAdjacent(t) && t.adjacent_times ? "可选前后各 1 个时段 · 任意场地" : "",
   ].filter(Boolean).join(" · ");
 }
 
@@ -177,6 +186,16 @@ function Editor({ task: t, change, slots }) {
 
       {!t.any_time && (
         <>
+          {allowsAdjacent(t) && (
+            <div className="q-adjacent">
+              <label>
+                <input className="q-switch" type="checkbox" checked={!!t.adjacent_times}
+                  onChange={(e) => change({ adjacent_times: e.target.checked })} />
+                <span>自动选取附近时段（任意场地）</span>
+              </label>
+              <p className="q-sub">优先所选时段，无匹配时尝试同馆前后各 1 个时段的任意场地，仍按早场或晚场优先。默认关闭。</p>
+            </div>
+          )}
           <p className="q-sub">允许的入场时段 · 已选 {t.times.length} 个</p>
           <div className="q-slot-chips ux u019" role="group" aria-label="允许的时段">
             {options.map((x) => (
@@ -241,7 +260,9 @@ export default function QueuePage({ s, send, go }) {
   const picked = presets.filter((p) => selected.includes(p.id));
   const active = queue.running || queue.paused;
   const locked = active || queue.busy || pending || s.offline || !s.has_session;
-  const tasks = draft ? draft.map(({display_date, display_start, ...task}) => task) : queue.tasks ?? [];
+  const tasks = (draft ? draft.map(({display_date, display_start, ...task}) => task) : queue.tasks ?? []).map((task) => ({
+    ...task, adjacent_times: allowsAdjacent(task) && !!task.adjacent_times,
+  }));
   const enabled = tasks.filter((t) => t.enabled).length;
   const conflict = s.plan?.enabled ? "预约计划已启用（与队列互斥）" : s.monitoring ? "大厅自动监控正在运行" : "";
   const slots = [...presets.flatMap((p) => p.times || []), ...(s.slots || []).filter((x) => !x.paid).map((x) => x.time)];
@@ -258,7 +279,7 @@ export default function QueuePage({ s, send, go }) {
     setPending(true);
     try {
       if (action === "queue_save") {
-        const result = await send(action, { tasks, version: queue.version });
+        const result = await send(action, { tasks: tasks.map(({supports_adjacent_times, ...task}) => task), version: queue.version });
         if (result && !result.error) setDraft(null);
       } else {
         await send(action, { version: queue.version });

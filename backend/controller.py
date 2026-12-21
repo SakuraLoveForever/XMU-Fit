@@ -247,7 +247,7 @@ class Bridge:
         self.sports.sync()
         from booking import DEFAULT_COURT
         court = a.client.court if hasattr(a.client,"court") and isinstance(a.client.court,dict) else DEFAULT_COURT
-        records=[dict(cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details) for r in getattr(orders,'visible',())]
+        records=[dict(cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details,qr_payload=r.qr_payload if r.state == 'active' and not orders.loading else '') for r in getattr(orders,'visible',())]
         settings={k:getattr(f,k).get() for k in SETTING_FIELDS}
         settings["recovery_status"] = getattr(self, "recovery_status", "")
         hub=f.channel_hub
@@ -319,6 +319,12 @@ class Bridge:
         if self.tasks and self.tasks.occupied and action in ('start','refresh','stop','login','validate_login','book_now',
                 'test_mode_set','plan_restore','identity_clear','identity_official','order_cancel'):
             raise ValueError('请先停止多任务预约并等待在途操作结束')
+        if action in ('log_history', 'log_history_result'):
+            from log_history import HistoryReader
+            if not hasattr(self, '_history_reader'):
+                self._history_reader = HistoryReader()
+            return (self._history_reader.start(request) if action == 'log_history'
+                    else self._history_reader.poll(request))
         if action=='snapshot':pass
         elif action in ('queue_save','queue_start','queue_stop','queue_pause','queue_resume'):
             self.tasks.command(action, request)

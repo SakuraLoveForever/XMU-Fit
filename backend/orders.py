@@ -1,5 +1,5 @@
 """只读官方预约适配。状态映射来自 2026-12-17 只读官方响应schema，未知状态保守处理。"""
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 import re
 import hashlib
@@ -81,6 +81,7 @@ class OfficialOrder:
     state: str
     status_text: str
     whole_cancelled: bool = False
+    qr_payload: str = field(default='', repr=False, compare=False)
 
     @property
     def is_gym(self):
@@ -116,6 +117,31 @@ class ReconcileResult:
 def _text(value):
     # UI accepts only bounded scalar business fields, never a raw response.
     return str(value)[:160] if isinstance(value, (str, int, float)) else ''
+
+
+def _saved_order(row):
+    data = asdict(row)
+    data.pop('qr_payload', None)
+    return data
+
+
+def _qr_payload(record, detail, payload):
+    # Match the official page's per-session QR content. Never truncate a code.
+    if record.state != 'active' or detail.get('status') not in (1, '1'):
+        return ''
+    token, detail_id = payload.get('qrcode'), detail.get('details_id')
+    if not isinstance(token, (str, int)) or isinstance(token, bool):
+        return ''
+    if not isinstance(detail_id, (str, int)) or isinstance(detail_id, bool):
+        return ''
+    token, detail_id = str(token), str(detail_id)
+    if not token.strip() or not detail_id.strip():
+        return ''
+    content = detail_id + '|' + token
+    try:
+        return content if len(content.encode('utf-8')) <= 1024 else ''
+    except UnicodeEncodeError:
+        return ''
 
 
 def _state(raw):
@@ -167,7 +193,7 @@ def _whole_cancelled(raw, payload):
                 for key in ('order_id','order_num')))
 
 
-def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None, active_only=False, use_history_cache=False, saved_history=None, reuse_saved=False, unlock_ids=(), target_order_id=None, recent_order_limit=None, target_date=None, target_days=None, first_page=None):
+def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_records=None, active_only=False, use_history_cache=False, saved_history=None, reuse_saved=False, unlock_ids=(), target_order_id=None, recent_order_limit=None, target_date=None, target_days=None, first_page=None, include_qr=False):
     if recent_order_limit is not None and (type(recent_order_limit) is not int or recent_order_limit < 1):
         raise ValueError('最近预约检查条数须为正整数')
     metrics = dict(list_requests=0, cache_hits=0, detail_requests=0, count=0)
@@ -178,7 +204,7 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
         snapshot = _fetch_orders(api, max_pages=max_pages, monitor_ids=monitor_ids, progress=progress,
                                  on_records=on_records, active_only=active_only, use_history_cache=use_history_cache,
                                  saved_history=saved_history, reuse_saved=reuse_saved, unlock_ids=unlock_ids,
-                                 metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date, target_days=target_days, first_page=first_page)
+                                 metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date, target_days=target_days, first_page=first_page, include_qr=include_qr)
         if (snapshot.complete and snapshot.history_omitted and reuse_saved and unlock_ids
                 and any(row.state == 'cancelled' and row.order_id in unlock_ids for row in snapshot.records)):
             # Some servers report a partly cancelled order as active in the list.
@@ -186,7 +212,7 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
             snapshot = None
             snapshot = _fetch_orders(api, max_pages=max_pages, monitor_ids=monitor_ids, progress=progress,
                                      on_records=on_records, active_only=active_only, use_history_cache=False,
-                                     saved_history=saved_history, reuse_saved=False, unlock_ids=(), metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date, target_days=target_days)
+                                     saved_history=saved_history, reuse_saved=False, unlock_ids=(), metrics=metrics, target_order_id=target_order_id, recent_order_limit=recent_order_limit, target_date=target_date, target_days=target_days, include_qr=include_qr)
         return snapshot
     finally:
         order_query_batch.reset(token)
@@ -199,7 +225,7 @@ def fetch_orders(api, *, max_pages=100, monitor_ids=None, progress=None, on_reco
 
 
 def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_only, use_history_cache,
-                  saved_history, reuse_saved, unlock_ids, metrics, target_order_id=None, recent_order_limit=None, target_date=None, target_days=None, first_page=None):
+                  saved_history, reuse_saved, unlock_ids, metrics, target_order_id=None, recent_order_limit=None, target_date=None, target_days=None, first_page=None, include_qr=False):
     """Exhaust pagination. Live projections omit history, display may cache terminal rows.
 
     use_history_cache is for views that already prohibit unlocks. A cached
@@ -336,7 +362,7 @@ def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_o
             metrics['cache_hits'] += 1
             records.extend(cached)
             used_cache = True
-            if persistent_key: saved_updates[persistent_key] = [asdict(row) for row in cached]
+            if persistent_key: saved_updates[persistent_key] = [_saved_order(row) for row in cached]
             if on_records:
                 on_records(tuple(records) + tuple(_record(raw, {}) for raw in selected[index:]))
             continue
@@ -368,13 +394,15 @@ def _fetch_orders(api, *, max_pages, monitor_ids, progress, on_records, active_o
                 # payload.status belongs to the header, never to a court.
                 context = {key:value for key,value in payload.items() if key not in ('status','details')}
                 record = _record(raw, {**context, **d})
+                if include_qr:
+                    record = replace(record, qr_payload=_qr_payload(record, d, payload))
                 if (monitor_ids is not None or active_only) and record.state == 'active' and not record.date:
                     complete = False
                 records.append(record)
             if key:
                 _store_history(key, records[first_record:])
             if historical and persistent_key and records[first_record:] and not any(row.state == 'active' for row in records[first_record:]):
-                saved_updates[persistent_key] = [asdict(row) for row in records[first_record:]]
+                saved_updates[persistent_key] = [_saved_order(row) for row in records[first_record:]]
         except OrdersError:
             raise
         except Exception:

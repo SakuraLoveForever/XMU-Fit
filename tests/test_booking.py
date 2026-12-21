@@ -295,6 +295,76 @@ class BookingTests(unittest.TestCase):
         self.b.api.choose_verify.assert_not_called()
         self.b.api.add_order.assert_not_called()
 
+    def test_fast_submit_reuses_prevalidation_after_slow_captcha(self):
+        with self.b.fast_path():
+            self.b.prepare(self.slot)
+            self.b._query_at -= 6
+            self.b.api.get_intervals.reset_mock()
+            self.b.api.get_intervals.side_effect = AssertionError('redundant query')
+            self.b.submit(self.slot, 'abcd')
+        self.b.api.get_intervals.assert_not_called()
+        self.b.api.add_order.assert_called_once()
+
+    def test_fast_prepare_refreshes_an_old_query_before_prevalidation(self):
+        self.b._query_at -= 6
+        self.b.api.get_intervals.reset_mock()
+        with self.b.fast_path():
+            self.b.prepare(self.slot)
+        self.b.api.get_intervals.assert_called_once()
+
+    def test_fast_submit_rejects_changed_session_or_prevalidated_metadata(self):
+        for change in ('session', 'court', 'price', 'remaining', 'area_name'):
+            with self.subTest(change=change):
+                with self.b.fast_path():
+                    self.b.prepare(self.slot)
+                    selected = self.slot
+                    if change == 'session':
+                        self.b.client.set_session_token('renewed-session')
+                    elif change == 'court':
+                        self.b.court = dict(self.b.court, stadium_name='changed')
+                    else:
+                        selected = replace(self.slot, **{change: {'price': 5, 'remaining': 0, 'area_name': 'changed'}[change]})
+                    self.b._query_at -= 6
+                    self.b.api.get_intervals.reset_mock()
+                    with self.assertRaises(SafeError):
+                        self.b.submit(selected, 'abcd')
+                    self.b.api.get_intervals.assert_not_called()
+        self.b.api.add_order.assert_not_called()
+
+    def test_fast_submit_expiry_and_cancellation_still_block_http(self):
+        with self.b.fast_path():
+            self.b.prepare(self.slot)
+            self.b._prepared_at -= 121
+            with self.assertRaises(SafeError):
+                self.b.submit(self.slot, 'abcd')
+            self.b.prepare(self.slot)
+            event = threading.Event()
+            event.set()
+            with self.assertRaises(Cancelled):
+                self.b.submit(self.slot, 'abcd', cancel_event=event)
+        self.b.api.add_order.assert_not_called()
+
+    def test_fast_submit_unknown_order_is_not_repeated(self):
+        self.b.api.add_order.side_effect = TimeoutError('lost response')
+        solver = Mock()
+        solver.solve.return_value = 'abcd'
+        with self.b.fast_path():
+            with self.assertRaises(SafeError):
+                self.b.auto_book(self.slot, solver)
+            with self.assertRaises(SafeError):
+                self.b.auto_book(self.slot, solver)
+        self.b.api.add_order.assert_called_once()
+
+    def test_prevalidation_rejects_session_change_during_captcha_fetch(self):
+        def captcha():
+            self.b.client.set_session_token('renewed-session')
+            return PNG
+        self.b.api.get_captcha.side_effect = captcha
+        with self.b.fast_path(), self.assertRaises(SafeError):
+            self.b.prepare(self.slot)
+        self.assertIsNone(self.b._prepared)
+        self.b.api.add_order.assert_not_called()
+
     def test_warm_hot_path_swallows_nonfatal_error(self):
         self.b.api.warm_context.side_effect = RuntimeError("transient")
         self.b.warm_hot_path()

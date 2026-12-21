@@ -96,8 +96,9 @@ class HttpTimingTests(unittest.TestCase):
 
     def test_transport_failure_is_raised_once(self):
         self.client.session.post = Mock(side_effect=requests.ReadTimeout('timeout'))
-        with self.assertLogs('fitness', level='ERROR'), self.assertRaises(requests.ReadTimeout):
+        with self.assertLogs('fitness', level='ERROR') as logs, self.assertRaises(requests.ReadTimeout):
             self.client.post('read')
+        self.assertIn('error_kind=read_timeout', logs.output[0])
         self.client.session.post.assert_called_once()
 
     def test_server_date_header_updates_clock_offset_safely(self):

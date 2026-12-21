@@ -23,7 +23,7 @@ def notices():
                 if body:
                     texts.setdefault(body, set()).add(name)
 
-    for name in ('react', 'react-dom', 'scheduler', 'lucide-react', '@tauri-apps/api'):
+    for name in ('react', 'react-dom', 'scheduler', 'lucide-react', 'qrcode.react', '@tauri-apps/api'):
         collect(Path('desktop/node_modules') / name, name)
     registry = Path.home() / '.cargo/registry/src'
     for package in tomllib.loads(Path('desktop/src-tauri/Cargo.lock').read_text(encoding='utf-8'))['package']:
@@ -140,9 +140,6 @@ def windows():
             raise
         if previous and previous.exists():
             shutil.rmtree(previous, ignore_errors=True)
-        for old in packages.glob("XMU-Fit-v*-Windows-x64.*"):
-            if old.name not in (package.name, checksum.name):
-                old.unlink()
         package.replace(packages / package.name)
         checksum.replace(packages / checksum.name)
         print(dest / "Fitness.exe", packages / package.name, digest)

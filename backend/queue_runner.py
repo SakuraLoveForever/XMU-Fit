@@ -13,11 +13,22 @@ from policies import BEIJING, SubmissionGuard, now
 UNKNOWN = ("unknown", "提交结果待核对，请检查官方预约记录")
 
 
+def adjacent_times(slots, day, targets):
+    """One position either side in the returned same-day timetable, including full slots."""
+    timetable = sorted({s.time for s in slots if s.date == day})
+    neighbors = set()
+    for index, value in enumerate(timetable):
+        if value in targets:
+            neighbors.update(timetable[max(0, index - 1):index + 2])
+    return neighbors - targets
+
+
 class QueueRunner:
     def __init__(self, app):
         self.app = app
         self._cancel = None
         self._rotations = {}
+        self._first_queries = {}
         self.receipt = None
 
     @property
@@ -49,6 +60,8 @@ class QueueRunner:
             deadline_monotonic = min(deadline_monotonic, time.monotonic() + max(0, remaining))
         event = Event()
         self._cancel = event
+        logger.info('队列任务本轮开始 sport=%s date=%s targets=%s', sport, task['date'],
+                    ','.join(task.get('times', ())) or '按场地筛选')
 
         def perform():
             nonlocal test_token, validated, renewed
@@ -113,8 +126,23 @@ class QueueRunner:
 
             try:
                 planned = task.get('_planned_start')
-                delay_ms = max(0, ((now() + timedelta(seconds=owner.client.booking_offset())) - datetime.fromisoformat(planned).replace(tzinfo=BEIJING)).total_seconds() * 1000) if planned and type(owner) is Booking else 0
-                logger.info('预约阶段耗时 phase=query_start outcome=started sport=%s elapsed_ms=%.1f', sport, delay_ms)
+                if planned and type(owner) is Booking:
+                    # Keep the local first send time in each retry, even when the log rolls over.
+                    key = (owner.account, task['id'], day, planned)
+                    first = self._first_queries.get(key)
+                    if first is None:
+                        sent = now()
+                        target = datetime.fromisoformat(planned).replace(tzinfo=BEIJING)
+                        delay = sent + timedelta(seconds=owner.client.booking_offset()) - target
+                        # Overlapping windows can span midnight.
+                        cutoff = sent - timedelta(days=1)
+                        self._first_queries = {k: v for k, v in self._first_queries.items() if v >= cutoff}
+                        self._first_queries[key] = sent
+                        logger.info('预约阶段耗时 phase=query_first outcome=started sport=%s elapsed_ms=%.1f',
+                                    sport, max(0, delay.total_seconds() * 1000))
+                    else:
+                        logger.info('预约阶段耗时 phase=query_retry outcome=started sport=%s first=%s elapsed_ms=%.1f',
+                                    sport, first.strftime('%H:%M:%S.%f')[:-3], (time.perf_counter() - began) * 1000)
                 slots = client.query()
             except PreSubmitAuthenticationExpired:
                 recover_authentication()
@@ -125,7 +153,27 @@ class QueueRunner:
             if times and times <= locked.keys():
                 return "success", "所选时段已有官方预约，未重复提交"
             policy = app.features.policy
-            slot = policy.choose(slots, day, times - locked.keys(), task["priority"], use_order=False)
+            use_adjacent = task.get('adjacent_times', False) and mode == 'time'
+
+            def choose(rows, excluded, locks):
+                candidates = [s for s in rows if s.key not in excluded]
+                primary = policy.choose(candidates, day, times - locks.keys(), task['priority'], use_order=False)
+                nearby = adjacent_times(rows, day, times) if use_adjacent else set()
+                # An existing target booking must never trigger an extra nearby booking.
+                fallback = (policy.choose(candidates, day, nearby - locks.keys(), task['priority'], use_order=False)
+                            if use_adjacent and primary is None and not times.intersection(locks) else None)
+                selected = primary if primary is not None else fallback
+                if use_adjacent:
+                    logger.info('队列附近时段筛选 sport=%s date=%s targets=%s nearby=%s selected=%s',
+                                sport, day, ','.join(sorted(times)), ','.join(sorted(nearby)) or '无',
+                                selected.time if selected is not None else '未选中符合条件的场次')
+                return selected
+
+            slot = choose(slots, set(), locked)
+            available = sorted({s.time for s in slots if s.date == day and s.remaining > 0})
+            logger.info('队列任务场次筛选 sport=%s date=%s targets=%s available_times=%s locked_times=%s selected=%s',
+                        sport, day, ','.join(sorted(times)) or '无', ','.join(available) or '无',
+                        ','.join(sorted(times & locked.keys())) or '无', slot.time if slot is not None else '未选中符合条件的场次')
             if slot is None:
                 return "retry", "目标时段暂无可用名额，等待重试"
             logger.info('预约阶段耗时 phase=candidate outcome=success sport=%s elapsed_ms=%.1f', sport, (time.perf_counter() - began) * 1000)
@@ -154,7 +202,10 @@ class QueueRunner:
                     if len(attempted) >= 3:
                         raise
                     candidates = getattr(client, '_candidate_slots', ()) if mode == 'time' else slots
-                    if not any(s.key not in attempted and s.remaining > 0 and s.date == day and s.time in times for s in candidates):
+                    has_candidate = (choose(candidates, attempted, client.locked_times(day)) is not None if use_adjacent
+                                     else any(s.key not in attempted and s.remaining > 0 and s.date == day and s.time in times
+                                              for s in candidates))
+                    if not has_candidate:
                         raise
                     # Bound same-response fallback and refresh after any rejected attempt.
                     try:
@@ -163,8 +214,7 @@ class QueueRunner:
                         recover_authentication()
                         return perform()
                     candidates = getattr(client, '_candidate_slots', slots) if mode == 'time' else slots
-                    slot = policy.choose([s for s in candidates if s.key not in attempted], day,
-                                         times - client.locked_times(day).keys(), task['priority'], use_order=False)
+                    slot = choose(candidates, attempted, client.locked_times(day))
                     if slot is None:
                         raise
                 except Exception as error:

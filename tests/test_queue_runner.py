@@ -38,6 +38,121 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertEqual(status, expected, message)
         return message
 
+    def adjacent_fixture(self, *, target_free=False):
+        original = self.api.get_intervals.return_value.time_slot_list[0]
+        groups = []
+        for i, tm in enumerate(('15:00-16:00', '16:00-17:00', '17:00-18:00', self.tm, '19:00-20:00', '20:00-21:00')):
+            free = tm != self.tm or target_free
+            # Adjacent availability is exclusively on court 24.
+            rows = [replace(original.slots[0], interval_id=str(100 + i), status='full', selected=1),
+                    replace(original.slots[1], interval_id=str(100 + i), price=0,
+                            status='available' if free else 'full', selected=0 if free else 1)]
+            groups.append(replace(original, time_range=tm, slots=rows))
+        self.api.get_intervals.return_value.time_slot_list = groups
+        self.task['adjacent_times'] = True
+        return groups
+
+    def test_adjacent_disabled_default_never_selects_neighbor(self):
+        self.adjacent_fixture()
+        del self.task['adjacent_times']
+        self.attempt('retry')
+        self.api.add_order.assert_not_called()
+
+    def test_adjacent_prefers_exact_target_over_later_neighbors(self):
+        self.adjacent_fixture(target_free=True)
+        self.attempt('success')
+        self.assertEqual(self.api.add_order.call_args.kwargs['interval_time'], self.tm)
+
+    def test_adjacent_selects_one_position_any_court(self):
+        self.adjacent_fixture()
+        self.task['priority'] = 'earliest'
+        self.attempt('success')
+        self.assertEqual(self.api.add_order.call_args.kwargs['interval_time'], '17:00-18:00')
+        self.assertEqual(self.api.add_order.call_args.kwargs['area_id'], '24')
+
+    def test_adjacent_does_not_skip_full_neighbors_or_guess_absent_target(self):
+        groups = self.adjacent_fixture()
+        for index in (2, 4):
+            groups[index].slots = [replace(s, status='full', selected=1) for s in groups[index].slots]
+        self.attempt('retry')
+        groups.pop(3)
+        self.attempt('retry')
+        self.api.add_order.assert_not_called()
+
+    def test_adjacent_explicit_rejection_tries_other_neighbor(self):
+        self.adjacent_fixture()
+        self.api.add_order.side_effect = [{'status':0, 'info':'已满'}, {'status':1}]
+        self.attempt('success')
+        self.assertEqual([c.kwargs['interval_time'] for c in self.api.add_order.call_args_list],
+                         ['19:00-20:00', '17:00-18:00'])
+
+    def test_adjacent_unknown_order_does_not_try_another_neighbor(self):
+        self.adjacent_fixture()
+        self.api.add_order.return_value = {'outcome_unknown':True, 'status':0}
+        self.attempt('unknown')
+        self.api.add_order.assert_called_once()
+
+    def test_adjacent_precheck_timeout_returns_retry_without_submission(self):
+        self.adjacent_fixture()
+        self.api.choose_verify.side_effect = TimeoutError('offline timeout')
+        self.attempt('retry')
+        self.api.add_order.assert_not_called()
+        self.assertEqual(self.api.get_intervals.call_count, 1)
+
+    def test_adjacent_existing_target_does_not_add_nearby_booking(self):
+        self.adjacent_fixture()
+        with patch('booking.Booking.locked_times', return_value={self.tm:'success'}):
+            self.attempt('success')
+        self.api.add_order.assert_not_called()
+        # Even with an unbooked second target, an existing target suppresses nearby fallback.
+        self.task['times'].append('12:00-13:00')
+        with patch('booking.Booking.locked_times', return_value={self.tm:'success'}):
+            self.attempt('retry')
+        self.api.add_order.assert_not_called()
+
+    def test_adjacent_respects_policy_and_paid_court(self):
+        groups = self.adjacent_fixture()
+        # The later neighbor is paid. Policy disallows the earlier neighbor.
+        groups[4].slots = [replace(s, price=10) for s in groups[4].slots]
+        self.app.features.policy.activated['17:00-18:00'] = '2099-01-02T00:00:00+08:00'
+        self.attempt('retry')
+        self.api.add_order.assert_not_called()
+
+    def test_adjacent_timetable_boundaries_dates_and_duplicates(self):
+        from queue_runner import adjacent_times
+        from types import SimpleNamespace
+        rows = [SimpleNamespace(date=self.day, time=t) for t in ('17:00-18:00', self.tm, self.tm, '19:00-20:00')]
+        rows.append(SimpleNamespace(date='2099-01-02', time='18:30-19:30'))
+        self.assertEqual(adjacent_times(rows, self.day, {self.tm}), {'17:00-18:00', '19:00-20:00'})
+        self.assertEqual(adjacent_times(rows, self.day, {'17:00-18:00'}), {self.tm})
+        self.assertEqual(adjacent_times(rows, self.day, {'19:00-20:00'}), {self.tm})
+        self.assertEqual(adjacent_times(rows, self.day, {'00:00-01:00'}), set())
+
+    def test_retry_keeps_first_query_visible_even_in_short_log_tail(self):
+        from log_rows import parse_logs
+        from booking import RetryLater
+        planned = now().replace(hour=6, minute=59, second=0, microsecond=0)
+        self.task['_planned_start'] = planned.isoformat()
+        with patch.object(self.b.client, 'booking_offset', return_value=0), \
+             patch('queue_runner.now') as clock, \
+             patch('booking.Booking.query', side_effect=RetryLater('场次查询网络异常')), \
+             patch('queue_runner.logger.info') as log:
+            for seconds, task_id in ((.037, 'first'), (254, 'first'), (255, 'other')):
+                clock.return_value = planned + timedelta(seconds=seconds)
+                self.task['id'] = task_id
+                self.attempt('retry')
+        rows = [parse_logs('2026-12-21 07:03:10.755 INFO ' + (fmt % tuple(args)))[0]
+                for fmt, *args in (call.args for call in log.call_args_list)
+                if 'phase=query_' in fmt]
+        first, retry, other = rows
+        self.assertIn('首次查询', first['message'])
+        self.assertEqual(first['duration'], '37.0 ms')
+        self.assertIn('重试', retry['message'])
+        self.assertIn('06:59:00.037', retry['message'])
+        self.assertNotEqual(retry['duration'], '254 s')
+        self.assertIn('首次查询', other['message'])
+        self.api.add_order.assert_not_called()
+
     def test_queue_registers_only_confirmed_test_order_for_task_court(self):
         self.app.set_test_mode(True, 6)
         self.api.my_subscribe.return_value = dict(status=1, data=[])
@@ -47,6 +162,16 @@ class QueueRunnerTests(unittest.TestCase):
         entry, = self.app.test_cancellations._rows(self.b.account)
         self.assertEqual((entry["stadium_id"],entry["venue_id"],entry["order_id"],entry["minutes"]), ("9","8","123",6))
         self.assertEqual(entry["old_ids"], [])
+
+    def test_selection_logs_available_times_outside_target_without_submitting(self):
+        self.task['times'] = ['12:00-13:00']
+        with self.assertLogs('fitness', level='INFO') as logs:
+            self.attempt('retry')
+        detail = next(line for line in logs.output if '队列任务场次筛选' in line)
+        self.assertIn('targets=12:00-13:00', detail)
+        self.assertIn('available_times=' + self.tm, detail)
+        self.assertIn('selected=未选中符合条件的场次', detail)
+        self.api.add_order.assert_not_called()
 
     def test_isolated_court_and_lobby(self):
         court, slots = self.b.court, self.app.slots

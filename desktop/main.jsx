@@ -1108,7 +1108,7 @@ function App() {
               ) : page === "queue" ? (
                 <QueuePage key={s.queue?.version} s={s} send={send} go={go} />
               ) : page === "logs" ? (
-                <Logs s={s} follow={follow} setFollow={setFollow} kind={logKind} set={setLogKind} />
+                  <Logs s={s} send={send} follow={follow} setFollow={setFollow} kind={logKind} set={setLogKind} />
               ) : (
                 <Pages key={initialTab} page={page} send={send} s={{ ...controls, initialTab }} browserMode={browserMode} />
               )}

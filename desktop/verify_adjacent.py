@@ -1,0 +1,120 @@
+"""Isolated queue UI acceptance with synthetic state and loopback-only traffic."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+from verify_web import child, root
+
+
+def verify():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        address = Path(folder) / 'address'
+        env = dict(os.environ, LOCALAPPDATA=folder, FITNESS_TEST_PATH=str(address), TEMP=folder, TMP=folder)
+        guard = """
+import sys
+def local_only(event,args):
+    if event == 'socket.connect' and isinstance(args[1],tuple) and args[1][0] not in ('127.0.0.1','::1','localhost'):
+        raise RuntimeError('Only loopback traffic is allowed')
+sys.addaudithook(local_only)
+"""
+        proc = subprocess.Popen([sys.executable, '-B', '-X', 'utf8', '-u', '-c', guard + child],
+            cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding='utf8')
+        try:
+            for _ in range(180):
+                if address.exists() and address.stat().st_size:
+                    break
+                if proc.poll() is not None:
+                    raise RuntimeError(proc.stderr.read()[-1000:])
+                time.sleep(.1)
+            url = address.read_text().strip()
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(channel='msedge', headless=True, args=['--no-proxy-server'])
+                for width, height in ((1080, 800), (660, 620)):
+                    ctx = browser.new_context(viewport=dict(width=width, height=height), reduced_motion='reduce')
+                    ctx.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+                    presets = [dict(id='time', title='羽毛球按时段', times=['13:00-14:00'], court=dict(category_id='3', badminton_mode='time')),
+                               dict(id='court', title='羽毛球固定场地', times=[], any_time=True, court=dict(category_id='3', badminton_mode='court')),
+                               dict(id='gym', title='健身房', times=['19:30-21:00'], court=dict(category_id='8'))]
+                    state = dict(tasks=[], version=1, running=False, paused=False, busy=False)
+                    saves = []
+
+                    def mock(route):
+                        payload = route.request.post_data_json
+                        if payload['action'] == 'queue_save':
+                            saves.append(payload['tasks'])
+                            state['tasks'] = [dict(t, id=t.get('id') or str(i),
+                                supports_adjacent_times=t['preset'] == 'time') for i, t in enumerate(payload['tasks'])]
+                            state['version'] += 1
+                            # Existing saved tasks expose capability without requiring court metadata.
+                            for task in state['tasks']:
+                                task.pop('court', None)
+                        response = route.fetch(post_data=json.dumps(dict(action='snapshot'))) if payload['action'] == 'queue_save' else route.fetch()
+                        data = response.json()
+                        data.update(queue=state, presets=presets, has_session=True, offline=False,
+                            busy=False, submitting=False, monitoring=False, draining=False, login_pending=False)
+                        data['plan']['enabled'] = False
+                        route.fulfill(response=response, json=data)
+
+                    ctx.route(url + 'api/request', mock)
+                    page = ctx.new_page()
+                    errors = []
+                    page.on('pageerror', lambda e: errors.append(str(e)))
+                    page.goto(url)
+                    page.get_by_role('button', name='多任务预约', exact=True).click()
+                    dock = page.get_by_label('从模板添加', exact=True)
+                    dock.get_by_label('羽毛球按时段', exact=True).check()
+                    page.get_by_role('button', name='添加到队列（1）', exact=True).click()
+                    page.get_by_role('button', name='编辑', exact=True).click()
+                    option = page.get_by_role('checkbox', name='自动选取附近时段（任意场地）', exact=True)
+                    expect(option).not_to_be_checked()
+                    option.focus()
+                    option.press('Space')
+                    expect(option).to_be_checked()
+                    page.get_by_role('button', name='完成编辑', exact=True).click()
+                    expect(page.get_by_text('可选前后各 1 个时段', exact=False)).to_be_visible()
+                    page.get_by_role('button', name='保存队列', exact=True).click()
+                    expect(page.get_by_label('队列控制', exact=True).get_by_role('status')).to_have_text('已停止')
+                    expect(page.get_by_role('button', name='保存队列', exact=True)).to_be_disabled()
+                    assert saves[-1][0]['adjacent_times'] is True
+                    assert 'supports_adjacent_times' not in saves[-1][0]
+                    page.get_by_role('button', name='编辑', exact=True).click()
+                    expect(option).to_be_checked()
+                    page.get_by_role('button', name='完成编辑', exact=True).click()
+                    for label in ('羽毛球固定场地', '健身房', '羽毛球按时段'):
+                        dock.get_by_label(label, exact=True).check()
+                        page.get_by_role('button', name='添加到队列（1）', exact=True).click()
+                        page.get_by_role('button', name='编辑', exact=True).last.click()
+                        if label == '羽毛球按时段':
+                            expect(option).not_to_be_checked()
+                        else:
+                            expect(option).to_have_count(0)
+                        page.get_by_role('button', name='完成编辑', exact=True).click()
+                    page.get_by_role('button', name='保存队列', exact=True).click()
+                    expect(page.get_by_label('队列控制', exact=True).get_by_role('status')).to_have_text('已停止')
+                    expect(page.get_by_role('button', name='保存队列', exact=True)).to_be_disabled()
+                    assert [t['adjacent_times'] for t in saves[-1]] == [True, False, False, False]
+                    assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+                    assert not errors, errors
+                    print(width, height, 'PASS default-off/keyboard/edit-save/capability/template-isolation/overflow', flush=True)
+                    ctx.unroute_all(behavior='wait')
+                    ctx.close()
+                browser.close()
+        finally:
+            if proc.poll() is None:
+                proc.stdin.write('{"action":"exit"}\n')
+                proc.stdin.flush()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    proc.wait(10)
+
+
+if __name__ == '__main__':
+    verify()

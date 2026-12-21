@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import hmac
 import json
@@ -339,8 +339,8 @@ class Booking:
             except Exception:
                 logger.debug('场馆资格准备暂不可用', exc_info=True)
 
-    def _validate_local_slot(self, slot):
-        if (hasattr(self, '_query_at') and (time.monotonic() - self._query_at > 5
+    def _validate_local_slot(self, slot, *, prepared=False):
+        if (not prepared and hasattr(self, '_query_at') and (time.monotonic() - self._query_at > 5
                 or self._query_generation != self.client.session_generation
                 or self._query_scope != (self.STADIUM, self.VENUE))):
             return self._fresh(slot)
@@ -361,13 +361,22 @@ class Booking:
         if slot.stadium_id and ((slot.stadium_id, slot.venue_id, slot.category_id) != (
                 self.court["stadium_id"], self.court["venue_id"], self.court["category_id"]) or str(slot.column_id) not in area_ids):
             raise SafeError("场馆已切换，请重新选择")
-        current = next((s for s in (self._query(exact=True) if any_court else self.query()) if s.key == slot.key), None)
+        logger.info('提交前场次复查开始 date=%s time=%s', slot.date, slot.time)
+        try:
+            current = next((s for s in (self._query(exact=True) if any_court else self.query()) if s.key == slot.key), None)
+        except Exception as error:
+            logger.warning('提交前场次复查失败 date=%s time=%s error_type=%s', slot.date, slot.time, type(error).__name__)
+            raise
         if current is None or current.remaining <= 0:
+            logger.info('提交前场次复查未通过 date=%s time=%s reason=场次消失或无余量', slot.date, slot.time)
             raise RetryLater("目标场次已变化、锁定或满员")
         if not math.isfinite(current.price) or current.price != 0:
+            logger.info('提交前场次复查未通过 date=%s time=%s reason=场次收费', slot.date, slot.time)
             raise SafeError("目标场次需要付费，请在官方小程序中处理")
         if (current.area_name, current.week, current.week_name) != (slot.area_name, slot.week, slot.week_name):
+            logger.info('提交前场次复查未通过 date=%s time=%s reason=场次信息变化', slot.date, slot.time)
             raise SafeError("目标场次信息已变化，请重新查询")
+        logger.info('提交前场次复查通过 date=%s time=%s remaining=%s', slot.date, slot.time, current.remaining)
         return current
 
     def _slot_identity(self, slot):
@@ -554,6 +563,7 @@ class Booking:
             try:
                 self._check_day(slot)
                 fresh = self._fresh(slot) if do_recheck else self._validate_local_slot(slot)
+                prepared_context = (dict(self.court), self.client.session_generation, replace(fresh))
                 selected = [{"date": fresh.date, "week": fresh.week, "week_msg": fresh.week_name,
                              "area_name": fresh.area_name, "interval_time": fresh.time,
                              "interval_id": fresh.interval_id, "area_id": fresh.column_id, "price": "0"}]
@@ -570,8 +580,11 @@ class Booking:
                     raise SafeError("验证码获取失败")
                 if not (image.startswith(b"\x89PNG\r\n\x1a\n") or image.startswith(b"\xff\xd8\xff") or image.startswith((b"GIF87a", b"GIF89a"))):
                     raise SafeError("验证码响应不是支持的图片格式")
+                if prepared_context[:2] != (self.court, self.client.session_generation):
+                    raise SafeError('场馆或登录状态已变化，请重新获取验证码')
                 self._prepared = slot.key
                 self._prepared_at = time.monotonic()
+                self._prepared_context = prepared_context
                 return image
             except SafeError:
                 raise
@@ -587,7 +600,18 @@ class Booking:
                 raise SafeError("请输入四位验证码")
             try:
                 self._check_day(slot)
-                fresh = self._fresh(slot) if do_recheck else self._validate_local_slot(slot)
+                if do_recheck:
+                    fresh = self._fresh(slot)
+                else:
+                    court, generation, confirmed = self._prepared_context
+                    fields = ('date', 'time', 'interval_id', 'column_id', 'area_name', 'week', 'week_name',
+                              'stadium_id', 'venue_id', 'category_id', 'venue', 'project', 'price')
+                    if (court != self.court or generation != self.client.session_generation
+                            or any(getattr(slot, key) != getattr(confirmed, key) for key in fields)):
+                        raise SafeError('预校验场次或登录状态已变化，请重新获取验证码')
+                    self._validate_local_slot(slot, prepared=True)
+                    fresh = confirmed
+                    logger.info('提交预约复用校方预校验 date=%s time=%s', slot.date, slot.time)
                 self._cancelled(cancel_event)
                 with self._db() as db:
                     attempt_id = uuid.uuid4().hex

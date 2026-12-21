@@ -36,12 +36,20 @@ class LogRowsTests(unittest.TestCase):
     def test_timing_sport_is_controlled_and_start_delay_is_explicit(self):
         for sport in ('羽毛球', '乒乓球', '健身房', '网球'):
             row = self.row(f'预约阶段耗时 phase=query_start sport={sport} outcome=started elapsed_ms=3.5')
-            self.assertEqual(row['message'], sport + ' · 相对计划时间的查询发起偏差')
+            self.assertEqual(row['message'], sport + ' · 本轮查询距计划时间（含重试）')
             self.assertEqual(row['duration'], '3.5 ms')
         row = self.row('预约阶段耗时 phase=submit sport=private-123 title=个人任务 elapsed_ms=30 outcome=success')
         self.assertEqual(row['message'], '提交预约执行耗时')
 
     def test_http_success_is_separate_from_booking_success_and_business_failures(self):
+        row = self.row('HTTP请求失败 method=POST path=stadium/getInterval error_kind=read_timeout elapsed_ms=5031.9')
+        self.assertEqual(row['message'], '查询场次 · 读取响应超时')
+        self.assertEqual(row['status'], '失败')
+        old = parse_logs('2026-12-21 07:00:07.656 ERROR HTTP请求失败 method=POST path=stadium/getInterval elapsed_ms=5031.9\nrequests.exceptions.ReadTimeout: timed out')[0]
+        self.assertEqual(old['message'], '查询场次 · 读取响应超时')
+        detail = self.row('队列任务场次筛选 sport=羽毛球 date=2026-12-22 targets=13:00-14:00 available_times=18:00-19:00 locked_times=无 selected=未选中符合条件的场次')['message']
+        for expected in ('目标时段 13:00-14:00', '当日有余量时段 18:00-19:00', '选中时段 未选中符合条件的场次'):
+            self.assertIn(expected, detail)
         row = self.row('HTTP method=POST path=public/index.php/index/stadium/addOrder status=200 elapsed_ms=125.3')
         self.assertEqual((row['module'], row['status'], row['http'], row['duration']), ('网络', '请求成功', '200', '125.3 ms'))
         self.assertEqual(row['message'], '提交预约')

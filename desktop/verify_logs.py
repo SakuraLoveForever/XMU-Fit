@@ -55,10 +55,23 @@ sys.addaudithook(local_only)
                     ctx = browser.new_context(viewport=dict(width=width,height=height),reduced_motion='reduce')
                     ctx.route('**/*',lambda route:route.continue_() if route.request.url.startswith(url) else route.abort())
                     def mock(route):
+                        payload = route.request.post_data_json
+                        if payload.get('action') == 'log_history':
+                            history_request.clear(); history_request.update(payload)
+                            route.fulfill(json=dict(history_job=1)); return
+                        if payload.get('action') == 'log_history_result':
+                            archive_rows = rows + rows[:25]
+                            if history_request.get('query'):
+                                archive_rows = [r for r in archive_rows if history_request['query'] in r['raw']]
+                            index = history_request.get('page', 0)
+                            route.fulfill(json=dict(history=dict(rows=archive_rows[index*100:(index+1)*100],
+                                page=index, pages=(len(archive_rows)+99)//100, total=len(archive_rows),
+                                modules=list({r['module'] for r in archive_rows}), note='历史快照'))); return
                         response=route.fetch()
                         data=response.json()
                         data.update(log_rows=kinds,logs=dict(all='',success='',error=''))
                         route.fulfill(response=response,json=data)
+                    history_request = {}
                     ctx.route(url+'api/request',mock)
                     page=ctx.new_page()
                     errors=[]
@@ -80,6 +93,10 @@ sys.addaudithook(local_only)
                     assert output.evaluate('e=>e.scrollTop')==120
                     entries.first.click()
                     expect(panel.locator('.inspector-raw pre')).to_have_text(rows[0]['raw'])
+                    entries.first.focus(); entries.first.press('Enter')
+                    if width <= 900:
+                        expect(entries.first.locator('.log-mobile-details')).to_be_visible()
+                        expect(entries.first.locator('.log-mobile-details')).to_have_text(rows[0]['raw'])
                     follow.focus();follow.press('Space')
                     expect(follow).to_be_checked()
                     assert at_bottom()
@@ -114,6 +131,25 @@ sys.addaudithook(local_only)
                         expect(button).to_have_attribute('aria-pressed','true')
                         expect(entries).to_have_count(len(kinds[kind]))
                     expect(entries.locator('.log-duration.log-amber')).to_have_count(75)
+                    panel.get_by_role('button',name='历史日志',exact=True).click()
+                    history_panel = panel.get_by_label('历史日志筛选',exact=True)
+                    expect(history_panel.get_by_role('status')).to_have_text('共 125 条 · 第 1/2 页')
+                    expect(entries).to_have_count(100)
+                    expect(follow).to_be_disabled()
+                    history_panel.get_by_role('button',name='下一页',exact=True).click()
+                    expect(history_panel.get_by_role('status')).to_have_text('共 125 条 · 第 2/2 页')
+                    expect(entries).to_have_count(25)
+                    history_panel.get_by_label('日志日期',exact=True).fill('2026-12-21')
+                    history_panel.get_by_label('日志开始时间',exact=True).fill('07:00:07')
+                    history_panel.get_by_label('日志结束时间',exact=True).fill('07:02:55')
+                    expect(history_panel.get_by_role('status')).to_have_text('共 125 条 · 第 1/2 页')
+                    search.fill('预约成功')
+                    expect(history_panel.get_by_role('status')).to_have_text('共 31 条 · 第 1/1 页')
+                    assert history_request['day']=='2026-12-21' and history_request['start']=='07:00:07'
+                    panel.get_by_role('button',name='返回实时',exact=True).click()
+                    search.fill('')
+                    expect(entries).to_have_count(100)
+                    expect(follow).not_to_be_disabled()
                     assert page.evaluate('document.documentElement.scrollWidth===innerWidth')
                     assert output.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
                     assert not errors,errors

@@ -1402,3 +1402,8 @@
 .notification-matrix .mx-head { font-size: 10px; }
 
 .notification-provider-status { float: right; margin-left: 8px; color: #bbc5dc; font-size: 11px; font-weight: 400; }
+
+.receipt-qr { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px 8px; text-align: center; }
+.receipt-qr h4 { margin: 0; font-size: 14px; }
+.receipt-qr svg { display: block; max-width: 100%; height: auto; flex-shrink: 0; background: white; }
+.receipt-qr p { margin: 0; color: #bbc5dc; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }

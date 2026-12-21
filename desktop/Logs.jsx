@@ -43,18 +43,49 @@ export function fallbackRows(text = "") {
   });
 }
 
-export default function Logs({ s, follow, setFollow, kind, set }) {
+export default function Logs({ s, send, follow, setFollow, kind, set }) {
   const output = useRef(null);
   const [module, setModule] = useState("");
   const [query, setQuery] = useState("");
   const [copied, setCopied] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(-1);
+  const [history, setHistory] = useState(false);
+  const [archive, setArchive] = useState(null);
+  const [day, setDay] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [page, setPage] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+
+  useEffect(() => {
+    if (!history) return;
+    let active = true;
+    setLoading(true);
+    const timer = setTimeout(async () => {
+      let result = await send("log_history", { day, start, end, query, module, kind, page });
+      const job = result?.history_job;
+      while (active && job && result && !result.history && !result.error) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (!active) return;
+        result = await send("log_history_result", { job });
+      }
+      if (!active) return;
+      setLoading(false);
+      setHistoryError(result?.error || (!result?.history ? "历史日志读取失败" : ""));
+      if (result?.history) { setArchive(result.history); setSelectedIdx(-1); }
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [history, day, start, end, query, module, kind, page, refresh]);
+
+  useEffect(() => { setPage(0); }, [day, start, end, query, module, kind]);
 
   const rows = useMemo(
-    () => (Array.isArray(s.log_rows?.[kind]) ? s.log_rows[kind] : fallbackRows(s.logs?.[kind])).slice(-100),
-    [s.log_rows, s.logs, kind],
+    () => history ? archive?.rows || [] : (Array.isArray(s.log_rows?.[kind]) ? s.log_rows[kind] : fallbackRows(s.logs?.[kind])).slice(-100),
+    [s.log_rows, s.logs, kind, history, archive],
   );
-  const visible = rows.filter(
+  const visible = history ? (loading || historyError ? [] : rows) : rows.filter(
     (r) =>
       (!module || r.module === module) &&
       Object.values(r).join(" ").toLowerCase().includes(query.trim().toLowerCase()),
@@ -68,18 +99,19 @@ export default function Logs({ s, follow, setFollow, kind, set }) {
   useLayoutEffect(() => {
     const box = output.current;
     const changed = previous.current !== signature;
-    if (follow && changed) box.scrollTop = box.scrollHeight;
+    if (follow && !history && changed) box.scrollTop = box.scrollHeight;
+    else if (history && changed) box.scrollTop = 0;
     previous.current = signature;
-  }, [signature, kind, follow]);
+  }, [signature, kind, follow, history]);
 
   useLayoutEffect(() => {
-    if (!follow) return;
+    if (!follow || history) return;
     const box = output.current;
     box.scrollTop = box.scrollHeight;
     const resize = new ResizeObserver(() => { box.scrollTop = box.scrollHeight; });
     resize.observe(box);
     return () => resize.disconnect();
-  }, [follow]);
+  }, [follow, history]);
 
   useEffect(() => { setModule(""); setSelectedIdx(-1); }, [kind]);
 
@@ -103,20 +135,32 @@ export default function Logs({ s, follow, setFollow, kind, set }) {
         </div>
         <select className="v-recess" aria-label="日志模块" value={module} onChange={(e) => { setModule(e.target.value); setSelectedIdx(-1); }}>
           <option value="">全部模块</option>
-          {[...new Set(rows.map((r) => r.module))].map((m) => <option key={m}>{m}</option>)}
+          {(history ? archive?.modules || [] : [...new Set(rows.map((r) => r.module))]).map((m) => <option key={m}>{m}</option>)}
         </select>
         <label className="v-recess log-search">
           <Search size={13} />
           <input aria-label="搜索日志" placeholder="搜索日志关键词 / HTTP 状态码..." value={query} onChange={(e) => { setQuery(e.target.value); setSelectedIdx(-1); }} />
         </label>
         <label className="log-follow">
-          <input type="checkbox" role="switch" className="v-switch" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
+          <input type="checkbox" role="switch" className="v-switch" checked={follow && !history} disabled={history} onChange={(e) => setFollow(e.target.checked)} />
           <span>自动跟随</span>
         </label>
         <button className="log-copy-btn" onClick={() => copy(visible.map((r) => r.raw).join("\n"), `已复制 ${visible.length} 条日志`)}>
           <Copy size={12} />复制
         </button>
+        <button className="log-copy-btn" aria-pressed={history} onClick={() => { setHistory(!history); setModule(""); setSelectedIdx(-1); }}>{history ? "返回实时" : "历史日志"}</button>
       </div>
+
+      {history && <div className="v-glass log-topbar log-history" aria-label="历史日志筛选">
+        <label>日期<input className="v-recess" type="date" aria-label="日志日期" value={day} onChange={e => setDay(e.target.value)} /></label>
+        <label>从<input className="v-recess" type="time" step="1" aria-label="日志开始时间" value={start} onChange={e => setStart(e.target.value)} /></label>
+        <label>至<input className="v-recess" type="time" step="1" aria-label="日志结束时间" value={end} onChange={e => setEnd(e.target.value)} /></label>
+        <button className="log-copy-btn" onClick={() => setRefresh(v => v + 1)}>查询刷新</button>
+        <button className="log-copy-btn" disabled={loading || !archive?.page} onClick={() => setPage(archive.page - 1)}>上一页</button>
+        <span role="status">{loading ? "读取中…" : historyError || `共 ${archive?.total || 0} 条 · 第 ${archive?.pages ? archive.page + 1 : 0}/${archive?.pages || 0} 页`}</span>
+        <button className="log-copy-btn" disabled={loading || !archive || archive.page + 1 >= archive.pages} onClick={() => setPage(archive.page + 1)}>下一页</button>
+        <small>{archive?.note || "按需读取本机保留的日志，每页 100 条"}</small>
+      </div>}
 
       <div className="logs-split">
         <div className="v-glass log-table-card">
@@ -138,7 +182,11 @@ export default function Logs({ s, follow, setFollow, kind, set }) {
                   key={`${r.raw}-${i}`}
                   data-raw={r.raw}
                   className={"log-grid log-row" + (isSelected ? " is-selected" : "")}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`查看日志详情 ${r.time}`}
                   onClick={() => setSelectedIdx(i)}
+                  onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedIdx(i); } }}
                 >
                   <span className="log-time">{r.time || "—"}</span>
                   <span className="log-module">{r.module}</span>
@@ -146,6 +194,7 @@ export default function Logs({ s, follow, setFollow, kind, set }) {
                   <span className="log-message">{r.message || r.raw}</span>
                   <span className={`log-http ${r.http === "429" ? "log-amber" : ""}`}>{r.http || "—"}</span>
                   <span className={`log-duration ${msVal > 180 ? "log-amber" : "log-green"}`}>{r.duration || "—"}</span>
+                  {isSelected && <pre className="log-mobile-details">{r.raw}</pre>}
                 </div>
               );
             }) : <p className="log-empty">{rows.length ? "无匹配日志" : "暂无日志"}</p>}
