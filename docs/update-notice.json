@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.15",
+  "id": "v1.1.16",
   "enabled": true,
-  "version": "1.1.15",
-  "title": "发现新版本 v1.1.15",
-  "message": "本次更新\n• 今日预约时间线\n• 自动预约选中场次后，如果场馆激活读取超时，会先为当前场次再尝试一次激活，再按队列规则处理后续任务\n• 多项目共用登录时，减少场馆切换过程中重复失败的请求\n• 任务重试到期后，日志会记录执行窗口已结束，方便区分等待重试与最终失败",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.15"
+  "version": "1.1.16",
+  "title": "发现新版本 v1.1.16",
+  "message": "本次更新\n• 修复多任务预约中删除任务后「开始队列」按钮变灰的问题\n• 点击「开始队列」会先保存当前修改，再按新队列启动",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.16"
 }
