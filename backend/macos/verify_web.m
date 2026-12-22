@@ -17,10 +17,13 @@ int main(int argc, const char **argv) {
         __block BOOL pending = NO, success = NO;
         __block NSString *status = @"no document";
         NSString *probe = @"(() => { const nav=document.querySelectorAll('nav button:enabled');"
-                          "if(nav.length!==6) return 'navigation count: '+nav.length;"
+                          "if(nav.length!==7) return 'navigation count: '+nav.length;"
                           "if(!document.querySelector('main')) return 'missing main';"
-                          "if(!document.querySelector('.p-stack')) { nav[1].click(); return 'switching'; }"
-                          "return document.querySelector('.rule-day-picker')?'ok':'loading plan'; })()";
+                          "if(!document.querySelector('main .plan-grid')) { nav[1].click(); return 'switching'; }"
+                          "const weekly=document.querySelector('.plan-head .pill-seg button:nth-child(2)');"
+                          "if(!weekly) return 'missing weekly mode';"
+                          "if(!weekly.classList.contains('on')) { weekly.click(); return 'switching mode'; }"
+                          "return document.querySelectorAll('.plan-week-row .wk-grid button[aria-pressed]').length===7?'ok':'loading plan'; })()";
         while (!success && deadline.timeIntervalSinceNow > 0) {
             if (!pending && !view.loading) {
                 pending = YES;
