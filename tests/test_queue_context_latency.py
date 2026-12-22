@@ -112,3 +112,94 @@ class ContextLatencyTests(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             self.api.warm_context(13)
         self.assertFalse(self.api.can_query_without_warm(13))
+
+    def test_strict_alternating_context_failure_sends_one_activation_per_round(self):
+        from booking import Booking, RetryLater
+        booking = Booking.__new__(Booking)
+        booking.api, booking.client = self.api, self.client
+        self.api._warmed_stadium = None
+        self.fail_details = True
+        self.parameter_error = True
+        for stadium in (13, 16):
+            with self.assertRaises(ReadTimeout):
+                self.poll(stadium)
+        self.calls.clear()
+        for stadium in (13, 16) * 5:
+            booking.STADIUM = stadium
+            with self.assertRaises(RetryLater):
+                booking.warm_hot_path(query_only=True)
+            self.assertFalse(self.api.can_query_without_warm(stadium))
+        self.assertEqual(self.calls, ['getStadiumDetails'] * 10)
+        # A successful exact activation immediately restores normal query flow.
+        self.fail_details = self.parameter_error = False
+        booking.warm_hot_path(query_only=True)
+        self.assertEqual(self.api.get_intervals(14, 16).status, 1)
+        self.assertEqual(self.calls[-2:], ['getStadiumDetails', 'getInterval'])
+        self.assertFalse(self.api.context_probe_rejected(16))
+
+    def test_selected_context_gets_one_longer_read_retry_before_yielding(self):
+        self.api._warmed_stadium = None
+        original = self.client.post.side_effect
+        calls = []
+        def post(path, **kwargs):
+            calls.append(kwargs['timeout'])
+            if len(calls) == 1:
+                raise ReadTimeout('fixture')
+            return original(path, **kwargs)
+        self.client.post.side_effect = post
+        check = Mock()
+        self.api.prepare_candidate_context(13, check)
+        self.assertEqual(calls, [(2, 3), (2, 5)])
+        self.assertEqual(self.api._warmed_stadium, 13)
+        self.assertEqual(check.call_count, 3)
+        # Reusing the same active scope does not send another activation.
+        self.api.prepare_candidate_context(13, check)
+        self.assertEqual(len(calls), 2)
+
+    def test_selected_context_timeout_is_bounded_and_checks_stop_before_retry(self):
+        from booking import Cancelled
+        self.api._warmed_stadium = None
+        self.fail_details = True
+        with self.assertRaises(ReadTimeout):
+            self.api.prepare_candidate_context(13, Mock())
+        self.assertEqual(self.calls, ['getStadiumDetails'] * 2)
+        self.calls.clear()
+        with self.assertRaises(Cancelled):
+            self.api.prepare_candidate_context(13, Mock(side_effect=[None, Cancelled('到期')]))
+        self.assertEqual(self.calls, ['getStadiumDetails'])
+
+    def test_old_generation_response_never_confirms_new_session(self):
+        original = self.client.post.side_effect
+        def post(path, **kwargs):
+            result = original(path, **kwargs)
+            self.client.session_generation = 2
+            return result
+        self.client.post.side_effect = post
+        from requests import HTTPError
+        with self.assertRaises(HTTPError):
+            self.api.get_stadium_details(13)
+        self.assertIsNone(self.api._warmed_stadium)
+        self.assertFalse(self.api.can_query_without_warm(13))
+
+    def test_selected_retry_never_activates_a_changed_session(self):
+        from requests import HTTPError
+        self.api._warmed_stadium = None
+        def post(path, **kwargs):
+            self.client.session_generation = 2
+            raise ReadTimeout('fixture')
+        self.client.post.side_effect = post
+        with self.assertRaises(HTTPError):
+            self.api.prepare_candidate_context(13, Mock())
+        self.assertEqual(self.client.post.call_count, 3)  # Two fixture warmups, one failed read.
+        self.assertIsNone(self.api._warmed_stadium)
+
+    def test_rejected_scope_does_not_disable_other_scope_query_cooldown(self):
+        self.fail_details = True
+        self.poll(13)
+        self.poll(16)
+        self.api._rejected_contexts = {(13, 1): 130}
+        self.assertFalse(self.api.can_query_without_warm(13))
+        self.assertTrue(self.api.can_query_without_warm(16))
+        self.clock.return_value = 130
+        self.poll(13)
+        self.assertTrue(self.api.can_query_without_warm(13))

@@ -52,6 +52,72 @@ class QueueRunnerTests(unittest.TestCase):
         self.task['adjacent_times'] = True
         return groups
 
+    def candidate_context_fixture(self):
+        from xdty_booking.api.endpoints import XdtyApi
+        # Keep the real Booking prepare/submit, queue and SQLite guards. Only the
+        # network adapter is synthetic, including the activation helper itself.
+        self.api.__class__ = XdtyApi
+        self.api.client = self.b.client
+        self.api.can_query_without_warm.return_value = True
+        self.api.prepare_candidate_context.side_effect = lambda stadium, check: XdtyApi.prepare_candidate_context(self.api, stadium, check)
+
+    def test_selected_activation_retry_completes_before_queue_yields(self):
+        from requests import ReadTimeout
+        self.candidate_context_fixture()
+        self.api.warm_context.side_effect = ReadTimeout('fixture')
+        self.attempt('success')
+        self.api.get_stadium_details.assert_called_once_with(9, timeout=(2, 5))
+        self.api.get_intervals.assert_called_once()
+        self.api.choose_verify.assert_called_once()
+        self.api.add_order.assert_called_once()
+
+    def test_selected_activation_second_timeout_yields_without_submission(self):
+        from requests import ReadTimeout
+        self.candidate_context_fixture()
+        self.api.warm_context.side_effect = ReadTimeout('fixture')
+        self.api.get_stadium_details.side_effect = ReadTimeout('fixture')
+        self.attempt('retry')
+        self.api.warm_context.assert_called_once()
+        self.api.get_stadium_details.assert_called_once()
+        self.api.choose_verify.assert_not_called()
+        self.api.add_order.assert_not_called()
+
+    def test_stop_between_selected_activation_attempts_does_not_submit(self):
+        from requests import ReadTimeout
+        self.candidate_context_fixture()
+        def timeout(stadium):
+            self.runner.stop()
+            raise ReadTimeout('fixture')
+        self.api.warm_context.side_effect = timeout
+        self.attempt('retry')
+        self.api.get_stadium_details.assert_not_called()
+        self.api.choose_verify.assert_not_called()
+        self.api.add_order.assert_not_called()
+
+    def test_selected_activation_retry_preserves_unknown_submission_guard(self):
+        from requests import ReadTimeout
+        self.candidate_context_fixture()
+        self.api.warm_context.side_effect = ReadTimeout('fixture')
+        self.api.add_order.return_value = {'status': 0, 'outcome_unknown': True}
+        self.attempt('unknown')
+        self.api.add_order.assert_called_once()
+        self.api.choose_verify.assert_called_once()
+        self.assertEqual(self.api.prepare_candidate_context.call_count, 1)
+
+    def test_expiry_between_selected_activation_attempts_does_not_submit(self):
+        from requests import ReadTimeout
+        import time
+        self.candidate_context_fixture()
+        self.task['_deadline_monotonic'] = time.monotonic() + 60
+        original = time.monotonic
+        def timeout(stadium):
+            self.enterContext(patch('queue_runner.time.monotonic', side_effect=lambda: original() + 120))
+            raise ReadTimeout('fixture')
+        self.api.warm_context.side_effect = timeout
+        self.attempt('retry')
+        self.api.get_stadium_details.assert_not_called()
+        self.api.add_order.assert_not_called()
+
     def test_adjacent_disabled_default_never_selects_neighbor(self):
         self.adjacent_fixture()
         del self.task['adjacent_times']

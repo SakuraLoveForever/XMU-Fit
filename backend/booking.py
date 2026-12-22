@@ -300,14 +300,17 @@ class Booking:
             self._observe(event_id=uuid.uuid4().hex,kind='query',elapsed_ms=(time.perf_counter()-started)*1000,captcha_ok=None)
 
     @contextmanager
-    def fast_path(self):
+    def fast_path(self, *, prepare_check=None):
         """Skip redundant getInterval re-queries inside automated poll-to-submit flow."""
         previous = getattr(self._tls, "recheck", True)
+        previous_check = getattr(self._tls, "prepare_check", None)
         self._tls.recheck = False
+        self._tls.prepare_check = prepare_check
         try:
             yield
         finally:
             self._tls.recheck = previous
+            self._tls.prepare_check = previous_check
 
     def warm_hot_path(self, *, qualification=False, deadline=None, query_only=False):
         """Pre-warm UID, stadium session context, and TLS keep-alive before drop time."""
@@ -315,6 +318,12 @@ class Booking:
             if not query_only or self.api.can_query_without_warm(self.STADIUM) is not True:
                 self.api.warm_context(self.STADIUM)
         except Exception:
+            if (query_only and isinstance(self.api, XdtyApi)
+                    and self.api.context_probe_rejected(self.STADIUM) is True):
+                # A parameter rejection already proved this server session needs
+                # exact activation. Avoid another rejected query and repair here.
+                logger.info('场馆会话激活未完成，跳过本轮无效余量探测 stadium=%s', self.STADIUM)
+                raise RetryLater('学校场馆会话准备暂未完成') from None
             logger.debug("开抢前会话预热跳过（非致命）", exc_info=True)
         if qualification and (deadline is None or deadline - time.monotonic() >= 10):
             try:
@@ -556,7 +565,13 @@ class Booking:
             from xdty_booking.api.endpoints import XdtyApi
             if isinstance(self.api, XdtyApi):
                 try:
-                    self.api.warm_context(self.STADIUM)
+                    check = getattr(self._tls, 'prepare_check', None)
+                    if check is not None:
+                        self.api.prepare_candidate_context(self.STADIUM, check)
+                    else:
+                        self.api.warm_context(self.STADIUM)
+                except Cancelled:
+                    raise
                 except Exception:
                     raise RetryLater('学校场馆会话准备暂未完成') from None
             self._prepared = None

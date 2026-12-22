@@ -217,6 +217,18 @@ class QueueTests(unittest.TestCase):
         self.assertIsNone(self.engine.tick(NOW + timedelta(minutes=10)))
         self.assertFalse(self.engine.running)
 
+    def test_expired_attempt_logs_final_state_once(self):
+        self.save({})
+        self.command('start')
+        self.engine.tick(NOW)
+        self.engine.finish('retry', '无余量')
+        with patch('queue_engine.logger.warning') as log:
+            self.engine.tick(NOW + timedelta(minutes=5))
+            self.engine.tick(NOW + timedelta(minutes=6))
+        log.assert_called_once()
+        self.assertIn('status=failed', log.call_args.args[0])
+        self.assertIn('执行窗口已结束', log.call_args.args[0])
+
     def test_edit_expired_window_but_do_not_repeat_success(self):
         self.save({})
         self.command("start")

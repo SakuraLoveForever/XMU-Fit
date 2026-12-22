@@ -188,7 +188,7 @@ class QueueRunner:
                     test_token = app.test_cancellations.prepare(client, slot, test_minutes, cancel_event=guard)
                     check()
                 try:
-                    with (client.fast_path() if type(client) is Booking else nullcontext()):
+                    with (client.fast_path(prepare_check=check) if type(client) is Booking else nullcontext()):
                         client.auto_book(slot, solver, guard, submit_gate=allowed)
                     return slot
                 except PreSubmitAuthenticationExpired:

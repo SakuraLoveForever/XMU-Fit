@@ -205,27 +205,33 @@ class XdtyApi:
         resp = self.client.post("public/index.php/index/Stadium/getCategoryStadium", data={"category_id": category_id})
         return resp.json()
 
-    def get_stadium_details(self, stadium_id: int) -> Dict[str, Any]:
+    def get_stadium_details(self, stadium_id: int, *, timeout=(2, 3)) -> Dict[str, Any]:
         """获取场馆详细信息并初始化服务端 Session 的场馆上下文"""
         self._warmed_stadium = None
         self._warmed_generation = None
         generation = self.client.session_generation
         key = (stadium_id, generation)
         try:
-            resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id}, timeout=(2, 3))
+            resp = self.client.post("public/index.php/index/Stadium/getStadiumDetails", data={"id": stadium_id}, timeout=timeout)
         except ReadTimeout:
             if generation == self.client.session_generation and key in getattr(self, '_known_contexts', ()):
                 stamp = time.monotonic()
                 self._query_warm_retry_after = {k: v for k, v in getattr(self, '_query_warm_retry_after', {}).items()
                                                 if k[1] == generation and v > stamp}
                 self._query_warm_retry_after[key] = stamp + 30
-                logger.info('场馆详情读取超时，已初始化场馆的余量查询将在30秒内先行，提交仍需激活场馆')
+                if self.context_probe_rejected(stadium_id):
+                    logger.info('场馆详情读取超时，已拒绝的余量探测暂缓，等待重新激活场馆 stadium=%s', stadium_id)
+                else:
+                    logger.info('场馆详情读取超时，已初始化场馆的余量查询将在30秒内先行，提交仍需激活场馆')
             raise
         data = _read_json(resp)
+        if generation != self.client.session_generation:
+            raise HTTPError('学校登录状态已变化，请重新准备场馆会话')
         getattr(self, '_query_warm_retry_after', {}).pop(key, None)
         self._warmed_stadium = stadium_id if isinstance(data, dict) and data.get("status") == 1 else None
         self._warmed_generation = self.client.session_generation
         if self._warmed_stadium is not None:
+            getattr(self, '_rejected_contexts', {}).pop(key, None)
             if not hasattr(self, '_known_contexts'):
                 self._known_contexts = set()
             self._known_contexts.add((stadium_id, self.client.session_generation))
@@ -234,11 +240,32 @@ class XdtyApi:
     def can_query_without_warm(self, stadium_id):
         key = (stadium_id, self.client.session_generation)
         if (key in getattr(self, '_known_contexts', ())
+                and not self.context_probe_rejected(stadium_id)
                 and getattr(self, '_query_warm_retry_after', {}).get(key, 0) > time.monotonic()):
             return True
         if getattr(self, '_requires_context_generation', None) == self.client.session_generation:
             return self._warmed_stadium == stadium_id and self._warmed_generation == self.client.session_generation
         return (stadium_id, self.client.session_generation) in getattr(self, '_known_contexts', ())
+
+    def context_probe_rejected(self, stadium_id):
+        key = (stadium_id, self.client.session_generation)
+        return getattr(self, '_rejected_contexts', {}).get(key, 0) > time.monotonic()
+
+    def prepare_candidate_context(self, stadium_id, check):
+        """One extra read-only activation attempt for an already selected candidate."""
+        check()
+        generation = self.client.session_generation
+        try:
+            self.warm_context(stadium_id)
+        except ReadTimeout:
+            check()
+            if generation != self.client.session_generation:
+                raise HTTPError('学校登录状态已变化，请重新准备场馆会话')
+            logger.info('已选场次会话准备优先重试 stadium=%s attempt=2 read_timeout_seconds=5', stadium_id)
+            details = self.get_stadium_details(stadium_id, timeout=(2, 5))
+            if not isinstance(details, dict) or details.get('status') != 1:
+                raise HTTPError('学校场馆会话准备暂未完成')
+        check()
 
     def warm_context(self, stadium_id: int) -> None:
         """Pre-cache UID and stadium session context while warming TLS keep-alive."""
@@ -264,6 +291,10 @@ class XdtyApi:
         # 若服务端 Session 尚未初始化该场馆上下文导致“参数错误”，自动补调 getStadiumDetails 激活上下文并重试
         if isinstance(res_json, dict) and res_json.get("status") == 0 and "参数错误" in str(res_json.get("info", "")):
             key = (stadium_id, self.client.session_generation)
+            stamp = time.monotonic()
+            self._rejected_contexts = {k: v for k, v in getattr(self, '_rejected_contexts', {}).items()
+                                       if k[1] == self.client.session_generation and v > stamp}
+            self._rejected_contexts[key] = stamp + 30
             getattr(self, '_query_warm_retry_after', {}).pop(key, None)
             self._requires_context_generation = self.client.session_generation
             logger.info(f"getInterval 提示参数错误，自动调用 getStadiumDetails({stadium_id}) 激活服务端会话上下文并重试...")

@@ -1,9 +1,29 @@
 """On-demand, redacted pages from the application's retained log files."""
 from datetime import date, time
 from concurrent.futures import ThreadPoolExecutor
+import re
 
 import diagnostics
 from log_rows import parse_logs
+
+
+def _booking_event(row):
+    """Select execution evidence from old and current logs, before pagination."""
+    raw = row['raw'].split('\n', 1)[0]
+    if any(marker in raw for marker in (
+            '队列任务场次筛选', '队列任务等待重试', '队列任务完成', '队列任务结束',
+            '提交预约 date=', '预约提交业务结果', '预约成功', 'BOOKED',
+            '停止自动预约', '开始自动预约', '已选场次会话准备优先重试',
+            '场馆详情读取超时', '自动激活场馆上下文暂未完成',
+            'getInterval 提示')):
+        return True
+    if '预约阶段耗时' in raw and ('phase=query_first ' in raw or
+            ('phase=total ' in raw and re.search(r'outcome=(?:success|failed|unknown|cancelled)\b', raw))):
+        return True
+    # Successful transport calls are noisy. Keep failed preparation/submission
+    # calls, including older entries whose error type lives in a traceback.
+    return ('HTTP请求失败' in raw and bool(re.search(
+        r'path=\S*/(?:getInterval|getStadiumDetails|chooseVerify|captcha|addOrder)(?:\s|$)', raw, re.I)))
 
 
 class HistoryReader:
@@ -34,9 +54,10 @@ def read_history(request):
     query, module = request.get('query', ''), request.get('module', '')
     kind = request.get('kind', 'all')
     page = request.get('page', 0)
+    timeline = request.get('timeline', False)
     if (not all(isinstance(v, str) for v in (day, start, end, query, module))
             or len(query) > 200 or len(module) > 30 or kind not in ('all', 'success', 'error')
-            or type(page) is not int or not 0 <= page <= 100000):
+            or type(page) is not int or not 0 <= page <= 100000 or type(timeline) is not bool):
         raise ValueError('历史日志筛选格式错误')
     if day:
         date.fromisoformat(day)
@@ -64,6 +85,7 @@ def read_history(request):
     rows = [r for r in rows if (not day or r['raw'].startswith(day))
             and (not start or r['time'][:8] >= start)
             and (not end or r['time'][:8] <= end)
+            and (not timeline or _booking_event(r))
             and (kind != 'success' or r['status'] == '预约成功')
             and (kind != 'error' or r['status'] in ('失败', '警告', '限流'))]
     modules = sorted({r['module'] for r in rows})
@@ -74,4 +96,6 @@ def read_history(request):
     page = min(page, max(0, pages - 1))
     return dict(history=dict(rows=rows[page * 100:(page + 1) * 100], total=total,
                              page=page, pages=pages, modules=modules,
-                             note=f'保留的 {files} 个日志文件 · 历史快照，点击查询刷新'))
+                             note=f'保留的 {files} 个日志文件 · ' +
+                             ('预约执行事件按记录顺序显示，每页 100 条 · ' if timeline else '') +
+                             '历史快照，点击查询刷新'))

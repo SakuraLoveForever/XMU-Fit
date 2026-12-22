@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from secrets import token_hex
 import time
 import hashlib
+from diagnostics import logger
 
 
 def _date(value):
@@ -376,6 +377,8 @@ class QueueEngine:
                     if attempted:
                         records[tid]["failed_at"] = deadline.isoformat()
                         self._failure_clocks[self.owner, tid, key] = (deadline, bound if bound is not None else monotonic_now)
+                        logger.warning('队列任务结束 status=failed title=%s date=%s reason=执行窗口已结束',
+                                       task.get('title', ''), key)
                 elif (tid, key) not in self._next or effective_now >= self._next[tid, key]:
                     attempted = tid in records
                     due = self._next.get((tid, key), start) if attempted else now
