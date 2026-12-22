@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.14",
+  "id": "v1.1.15",
   "enabled": true,
-  "version": "1.1.14",
-  "title": "发现新版本 v1.1.14",
-  "message": "本次更新\n• 收起到系统托盘时暂停界面动画和时钟刷新，还原后继续显示",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.14"
+  "version": "1.1.15",
+  "title": "发现新版本 v1.1.15",
+  "message": "本次更新\n• 今日预约时间线\n• 自动预约选中场次后，如果场馆激活读取超时，会先为当前场次再尝试一次激活，再按队列规则处理后续任务\n• 多项目共用登录时，减少场馆切换过程中重复失败的请求\n• 任务重试到期后，日志会记录执行窗口已结束，方便区分等待重试与最终失败",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.15"
 }
