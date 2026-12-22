@@ -1112,7 +1112,7 @@ function App() {
               {page === "home" ? (
                 <Lobby s={controls} send={send} go={go} reduce={reducedNow} queueActive={queueActive} trayHidden={trayHidden} />
               ) : page === "queue" ? (
-                <QueuePage key={s.queue?.version} s={s} send={send} go={go} />
+                <QueuePage s={s} send={send} go={go} />
               ) : page === "logs" ? (
                   <Logs s={s} send={send} follow={follow} setFollow={setFollow} kind={logKind} set={setLogKind} />
               ) : (

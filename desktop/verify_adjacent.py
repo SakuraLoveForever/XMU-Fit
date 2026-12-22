@@ -43,10 +43,16 @@ sys.addaudithook(local_only)
                                dict(id='gym', title='健身房', times=['19:30-21:00'], court=dict(category_id='8'))]
                     state = dict(tasks=[], version=1, running=False, paused=False, busy=False)
                     saves = []
+                    commands = []
+                    reject_save = False
 
                     def mock(route):
                         payload = route.request.post_data_json
-                        if payload['action'] == 'queue_save':
+                        if payload['action'].startswith('queue_'):
+                            commands.append((payload['action'], payload['version']))
+                        if payload['action'] == 'queue_start':
+                            state['running'] = True
+                        if payload['action'] == 'queue_save' and not reject_save:
                             saves.append(payload['tasks'])
                             state['tasks'] = [dict(t, id=t.get('id') or str(i),
                                 supports_adjacent_times=t['preset'] == 'time') for i, t in enumerate(payload['tasks'])]
@@ -54,8 +60,10 @@ sys.addaudithook(local_only)
                             # Existing saved tasks expose capability without requiring court metadata.
                             for task in state['tasks']:
                                 task.pop('court', None)
-                        response = route.fetch(post_data=json.dumps(dict(action='snapshot'))) if payload['action'] == 'queue_save' else route.fetch()
+                        response = route.fetch(post_data=json.dumps(dict(action='snapshot'))) if payload['action'].startswith('queue_') else route.fetch()
                         data = response.json()
+                        if payload['action'] == 'queue_save' and reject_save:
+                            data['error'] = '模拟队列保存失败'
                         data.update(queue=state, presets=presets, has_session=True, offline=False,
                             busy=False, submitting=False, monitoring=False, draining=False, login_pending=False)
                         data['plan']['enabled'] = False
@@ -99,9 +107,31 @@ sys.addaudithook(local_only)
                     expect(page.get_by_label('队列控制', exact=True).get_by_role('status')).to_have_text('已停止')
                     expect(page.get_by_role('button', name='保存队列', exact=True)).to_be_disabled()
                     assert [t['adjacent_times'] for t in saves[-1]] == [True, False, False, False]
+                    start = page.get_by_role('button', name='开始队列', exact=True)
+                    for i in (2, 2, 2, 1):
+                        page.get_by_label(f'删除任务 {i}', exact=True).click()
+                    expect(start).to_be_disabled()
+                    page.get_by_role('button', name='撤销修改').click()
+                    for _ in range(3):
+                        page.get_by_label('删除任务 2', exact=True).click()
+                    expect(start).to_be_enabled()
+                    version = state['version']
+                    commands.clear()
+                    reject_save = True
+                    start.click()
+                    expect(page.get_by_text('模拟队列保存失败', exact=False).first).to_be_visible()
+                    expect(start).to_be_enabled()
+                    expect(page.locator('.q-task')).to_have_count(1)
+                    assert commands == [('queue_save', version)]
+                    reject_save = False
+                    commands.clear()
+                    start.press('Enter')
+                    expect(page.get_by_label('队列控制', exact=True).get_by_role('status')).to_have_text('队列运行中')
+                    assert commands == [('queue_save', version), ('queue_start', version + 1)]
+                    assert [t['id'] for t in saves[-1]] == ['0']
                     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
                     assert not errors, errors
-                    print(width, height, 'PASS default-off/keyboard/edit-save/capability/template-isolation/overflow', flush=True)
+                    print(width, height, 'PASS default-off/keyboard/edit-save/capability/template-isolation/delete/undo/save-failure/start/overflow', flush=True)
                     ctx.unroute_all(behavior='wait')
                     ctx.close()
                 browser.close()

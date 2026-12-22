@@ -221,12 +221,17 @@ function Editor({ task: t, change, slots }) {
   );
 }
 
-export default function QueuePage({ s, send, go }) {
+export default function QueuePage(props) {
+  // Saving changes the version and resets the editor. Keep controls locked through start.
+  const [pending, setPending] = useState(false);
+  return <QueueEditor key={props.s.queue?.version} {...props} pending={pending} setPending={setPending} />;
+}
+
+function QueueEditor({ s, send, go, pending, setPending }) {
   const queue = s.queue || {};
   const [draft, setDraft] = useState(null);
   const [selected, setSelected] = useState([]);
   const [editingIdx, setEditingIdx] = useState(-1);
-  const [pending, setPending] = useState(false);
   const [defaultTime, setDefaultTime] = useState(
     () => localStorage.getItem("queue_default_time") || s.monitor_start || "07:00",
   );
@@ -264,6 +269,7 @@ export default function QueuePage({ s, send, go }) {
     ...task, adjacent_times: allowsAdjacent(task) && !!task.adjacent_times,
   }));
   const enabled = tasks.filter((t) => t.enabled).length;
+  const invalidDraft = !!draft && tasks.some(issue);
   const conflict = s.plan?.enabled ? "预约计划已启用（与队列互斥）" : s.monitoring ? "大厅自动监控正在运行" : "";
   const slots = [...presets.flatMap((p) => p.times || []), ...(s.slots || []).filter((x) => !x.paid).map((x) => x.time)];
   const editingTask = editingIdx >= 0 ? tasks[editingIdx] : null;
@@ -278,12 +284,15 @@ export default function QueuePage({ s, send, go }) {
   async function run(action) {
     setPending(true);
     try {
-      if (action === "queue_save") {
-        const result = await send(action, { tasks: tasks.map(({supports_adjacent_times, ...task}) => task), version: queue.version });
-        if (result && !result.error) setDraft(null);
-      } else {
-        await send(action, { version: queue.version });
+      let version = queue.version;
+      if (action === "queue_save" || (action === "queue_start" && draft)) {
+        const result = await send("queue_save", { tasks: tasks.map(({supports_adjacent_times, ...task}) => task), version });
+        if (!result || result.error || result.queue?.version !== version + 1) return;
+        setDraft(null);
+        if (action === "queue_save") return;
+        version = result.queue.version;
       }
+      await send(action, { version });
     } finally {
       setPending(false);
     }
@@ -331,10 +340,11 @@ export default function QueuePage({ s, send, go }) {
           ) : (
             <>
               {draft && <button disabled={locked} onClick={() => { setDraft(null); setEditingIdx(-1); }}>撤销修改</button>}
-              <button disabled={locked || !draft || tasks.some(issue)} onClick={() => run("queue_save")}><Save size={14} />保存队列</button>
+              <button disabled={locked || !draft || invalidDraft} onClick={() => run("queue_save")}><Save size={14} />保存队列</button>
               <button
                 className="primary q-primary"
-                disabled={locked || !!draft || !tasks.some((t) => t.enabled && !t.fallback) || !!conflict || s.busy || s.submitting || s.draining || s.login_pending}
+                title={draft ? "先保存当前修改，再开始队列" : undefined}
+                disabled={locked || invalidDraft || !tasks.some((t) => t.enabled && !t.fallback) || !!conflict || s.busy || s.submitting || s.draining || s.login_pending}
                 onClick={() => run("queue_start")}
               >
                 <Play size={14} fill="currentColor" />开始队列
