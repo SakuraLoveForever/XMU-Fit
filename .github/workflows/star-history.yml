@@ -6,57 +6,58 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: star-history
+  cancel-in-progress: true
 
 jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check light and dark README charts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: python
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Prepare output branch
+        shell: bash
         run: |
-          import os
-          import re
-          import subprocess
-          import time
-          from xml.etree import ElementTree
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin star-history >/dev/null 2>&1; then
+            git fetch --depth=1 origin star-history
+            git checkout -B star-history FETCH_HEAD
+          else
+            git checkout --orphan star-history
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
 
-          repo = os.environ["GITHUB_REPOSITORY"]
-          readme = subprocess.check_output([
-              "gh", "api", f"repos/{repo}/readme", "-H", "Accept: application/vnd.github.html+json"
-          ]).decode()
-          del os.environ["GH_TOKEN"]
+      - name: Generate star history charts
+        id: chart
+        uses: keeptinkering/star-history-action@12543ab7352b91fb7c5eb0c4fbb39772baa0c168 # v1.0.6
+        with:
+          repos: ${{ github.repository }}
+          token: ${{ github.token }}
+          output-dir: .
+          type: Date
+          themes: light,dark
+          width: '800'
+          update-readme: 'false'
+          commit: 'false'
 
-          def fetch(url, method="GET"):
-              return subprocess.check_output([
-                  "curl", "-fsSL", "--proto", "=https", "--max-time", "25", "--retry", "2", "-X", method, url
-              ])
-
-          # Use the signed URLs from GitHub's rendered README, never a stored proxy URL.
-          charts = {}
-          for url in set(re.findall(r'https://camo\.githubusercontent\.com/[a-f0-9]+/[a-f0-9]+', readme)):
-              source = bytes.fromhex(url.rsplit("/", 1)[1]).decode()
-              if source.startswith(f"https://api.star-history.com/svg?repos={repo}&"):
-                  charts["dark" if "&theme=dark" in source else "light"] = (source, url)
-          if set(charts) != {"light", "dark"}:
-              raise RuntimeError("Missing Star History chart in rendered README")
-
-          for theme, (source, proxy) in charts.items():
-              svg = fetch(source)
-              root = ElementTree.fromstring(svg)
-              if not root.tag.endswith("}svg") or repo.lower() not in "".join(root.itertext()).lower():
-                  raise RuntimeError(f"Invalid {theme} source chart")
-              if fetch(proxy) == svg:
-                  print(f"{theme} chart is up to date")
-                  continue
-              fetch(proxy, "PURGE")
-              for delay in (2, 5, 10):
-                  time.sleep(delay)
-                  if fetch(proxy) == svg:
-                      print(f"Refreshed {theme} chart")
-                      break
-              else:
-                  raise RuntimeError(f"{theme} chart still differs from source")
+      - name: Publish output branch
+        if: steps.chart.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add star-history-light.svg star-history-dark.svg star-history.png .star-history.sig
+          if git diff --cached --quiet; then
+            echo "No staged changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: update star history [skip ci]"
+          git push origin HEAD:refs/heads/star-history
