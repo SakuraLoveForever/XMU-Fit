@@ -242,7 +242,7 @@ function QueueEditor({ s, send, go, pending, setPending }) {
     () => localStorage.getItem("queue_default_time") || s.monitor_start || "07:00",
   );
   const [defaultAdvance, setDefaultAdvance] = useState(
-    () => Number(localStorage.getItem("queue_default_advance") ?? 1),
+    () => (localStorage.getItem("queue_default_advance") === "0" ? 0 : 1),
   );
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {

@@ -416,6 +416,22 @@ class QueueEngine:
                     upcoming.append((start, key))
         return min(upcoming) if upcoming else None
 
+    def next_wake(self, now):
+        """Return earliest upcoming start or retry timestamp for sub-second wakeup."""
+        data = self._sync()
+        if not self.running or self.paused or self.active:
+            return None
+        candidates = []
+        upcoming = self.next_start(now)
+        if upcoming:
+            candidates.append(upcoming[0])
+        enabled = {t["id"] for t in data["tasks"] if t["enabled"]}
+        results = data["results"]
+        for (tid, key), due in self._next.items():
+            if tid in enabled and results.get(key, {}).get(tid, {}).get("status") == "retry" and due > now:
+                candidates.append(due)
+        return min(candidates) if candidates else None
+
     def day_tasks(self, day):
         """Frozen account task scopes, including backups, for one entry date."""
         parsed = _date(day)

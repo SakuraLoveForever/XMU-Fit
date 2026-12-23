@@ -9,9 +9,17 @@ from typing import Dict, Any, Optional, List, Tuple
 from xdty_booking.api.client import ApiClient
 from xdty_booking.api.client import ServerBackoff
 from requests import HTTPError, ReadTimeout
+from requests.cookies import CookieConflictError
 from xdty_booking.core.models import IntervalResponse
 
 from diagnostics import logger
+
+
+def _read_session_cookie(jar) -> str:
+    try:
+        return jar.get("PHPSESSID", "") or ""
+    except CookieConflictError:
+        return next((c.value for c in jar if c.name == "PHPSESSID" and c.value), "")
 
 
 def _read_json(response):
@@ -71,6 +79,7 @@ class XdtyApi:
         self.client = client
         self._uid = str(uid) if uid else None
         self._warmed_stadium = None
+        self._interval_confirmed = None
 
     def check_login(self, auth_params: Optional[Dict[str, Any]] = None) -> Tuple[bool, str, Dict[str, Any]]:
         """
@@ -124,8 +133,13 @@ class XdtyApi:
         )
 
         # 清理旧的/失效的 PHPSESSID，确保服务端以全新合法会话重新下发 Set-Cookie
-        if "PHPSESSID" in self.client.session.cookies:
-            del self.client.session.cookies["PHPSESSID"]
+        jar = self.client.session.cookies
+        try:
+            if "PHPSESSID" in jar:
+                del jar["PHPSESSID"]
+        except CookieConflictError:
+            for cookie in [c for c in jar if c.name == "PHPSESSID"]:
+                jar.clear(cookie.domain, cookie.path, cookie.name)
 
         try:
             resp = self.client.post("public/index.php/index/Index/checkLogin", data=payload, referer=referer)
@@ -147,12 +161,13 @@ class XdtyApi:
             if new_phpsessid:
                 self.client.set_session_token(new_phpsessid)
                 self._warmed_stadium = None
+                self._interval_confirmed = None
                 if uid:
                     self._uid = uid
                 logger.info("checkLogin 自动续登成功")
                 return True, new_phpsessid, res_json
             else:
-                existing_phpsessid = self.client.session.cookies.get("PHPSESSID", "")
+                existing_phpsessid = _read_session_cookie(self.client.session.cookies)
                 if existing_phpsessid:
                     return True, existing_phpsessid, res_json
                 return False, "", {"status": 0, "info": "checkLogin 成功但未下发 PHPSESSID"}
@@ -205,10 +220,11 @@ class XdtyApi:
         resp = self.client.post("public/index.php/index/Stadium/getCategoryStadium", data={"category_id": category_id})
         return resp.json()
 
-    def get_stadium_details(self, stadium_id: int, *, timeout=(2, 3)) -> Dict[str, Any]:
+    def get_stadium_details(self, stadium_id: int, *, timeout=(3, 6)) -> Dict[str, Any]:
         """获取场馆详细信息并初始化服务端 Session 的场馆上下文"""
         self._warmed_stadium = None
         self._warmed_generation = None
+        self._interval_confirmed = None
         generation = self.client.session_generation
         key = (stadium_id, generation)
         try:
@@ -237,6 +253,14 @@ class XdtyApi:
             self._known_contexts.add((stadium_id, self.client.session_generation))
         return data
 
+    def has_active_context(self, stadium_id) -> bool:
+        """Whether this session already has stadium_id proven active on the server."""
+        generation = self.client.session_generation
+        if self._warmed_stadium == stadium_id and getattr(self, '_warmed_generation', None) == generation:
+            return True
+        confirmed = getattr(self, '_interval_confirmed', None)
+        return isinstance(confirmed, tuple) and confirmed == (stadium_id, generation)
+
     def can_query_without_warm(self, stadium_id):
         key = (stadium_id, self.client.session_generation)
         if (key in getattr(self, '_known_contexts', ())
@@ -251,9 +275,15 @@ class XdtyApi:
         key = (stadium_id, self.client.session_generation)
         return getattr(self, '_rejected_contexts', {}).get(key, 0) > time.monotonic()
 
-    def prepare_candidate_context(self, stadium_id, check):
-        """One extra read-only activation attempt for an already selected candidate."""
+    def prepare_candidate_context(self, stadium_id, check, *, force=False):
+        """Ensure active stadium context; skip redundant call when just proven by getInterval."""
         check()
+        if not force and self.has_active_context(stadium_id) is True:
+            return
+        if force:
+            self._warmed_stadium = None
+            self._warmed_generation = None
+            self._interval_confirmed = None
         generation = self.client.session_generation
         try:
             self.warm_context(stadium_id)
@@ -261,8 +291,8 @@ class XdtyApi:
             check()
             if generation != self.client.session_generation:
                 raise HTTPError('学校登录状态已变化，请重新准备场馆会话')
-            logger.info('已选场次会话准备优先重试 stadium=%s attempt=2 read_timeout_seconds=5', stadium_id)
-            details = self.get_stadium_details(stadium_id, timeout=(2, 5))
+            logger.info('已选场次会话准备优先重试 stadium=%s attempt=2 read_timeout_seconds=8', stadium_id)
+            details = self.get_stadium_details(stadium_id, timeout=(3, 8))
             if not isinstance(details, dict) or details.get('status') != 1:
                 raise HTTPError('学校场馆会话准备暂未完成')
         check()
@@ -277,6 +307,7 @@ class XdtyApi:
 
     def get_intervals(self, venue_id: int, stadium_id: int, category_id: int = 8, user_range: str = "[67]") -> IntervalResponse:
         """查询场馆各日期和时段空余场次与 interval_id"""
+        generation = self.client.session_generation
         resp = self.client.post(
             "public/index.php/stadium/interval/getInterval",
             data={
@@ -285,7 +316,7 @@ class XdtyApi:
                 "user_range": user_range,
                 "category_id": category_id
             },
-            timeout=(3, 5),
+            timeout=(3, 8),
         )
         res_json = _read_json(resp)
         # 若服务端 Session 尚未初始化该场馆上下文导致“参数错误”，自动补调 getStadiumDetails 激活上下文并重试
@@ -299,6 +330,7 @@ class XdtyApi:
             self._requires_context_generation = self.client.session_generation
             logger.info(f"getInterval 提示参数错误，自动调用 getStadiumDetails({stadium_id}) 激活服务端会话上下文并重试...")
             self._warmed_stadium = None
+            self._interval_confirmed = None
             try:
                 details = self.get_stadium_details(stadium_id)
                 if not isinstance(details, dict) or details.get('status') != 1:
@@ -314,14 +346,24 @@ class XdtyApi:
                         "user_range": actual_user_range,
                         "category_id": category_id
                     },
-                    timeout=(3, 5),
+                    timeout=(3, 8),
                 )
-                return IntervalResponse.from_dict(_read_json(retry_resp))
+                retry_json = _read_json(retry_resp)
+                if (isinstance(retry_json, dict) and retry_json.get("status") == 1
+                        and generation == self.client.session_generation):
+                    self._interval_confirmed = (stadium_id, generation)
+                return IntervalResponse.from_dict(retry_json)
             except Exception:
                 # A rejected probe must restore strict activation even if its repair times out.
                 getattr(self, '_query_warm_retry_after', {}).pop(key, None)
                 logger.warning('自动激活场馆上下文暂未完成')
                 raise
+
+        if (isinstance(res_json, dict) and res_json.get("status") == 1
+                and generation == self.client.session_generation):
+            key = (stadium_id, generation)
+            self._interval_confirmed = key
+            getattr(self, '_rejected_contexts', {}).pop(key, None)
 
         return IntervalResponse.from_dict(res_json)
 
@@ -338,10 +380,11 @@ class XdtyApi:
             data["ids"] = ids
         return _read_json(self.client.post(
             "public/index.php/index/stadium/chooseVerify",
-            data=data
+            data=data,
+            timeout=(3, 10),
         ))
 
-    def get_venue_config(self, stadium_id: int, venue_id: int, category_id: int = 8) -> Dict[str, Any]:
+    def get_venue_config(self, stadium_id: int, venue_id: int, category_id: int = 8, *, timeout=(3, 6)) -> Dict[str, Any]:
         """获取场馆预约配置 (needRemark, isCanAppoint, verify_phone 等)"""
         return _read_json(self.client.post(
             "public/index.php/index/Stadium/getVenueConfig",
@@ -349,7 +392,7 @@ class XdtyApi:
                 "stadium_id": stadium_id,
                 "venue_id": venue_id,
                 "category_id": category_id
-            }, timeout=(2, 3)
+            }, timeout=timeout
         ))
 
     def get_captcha(self, uid: Optional[str] = None) -> bytes:
@@ -366,7 +409,7 @@ class XdtyApi:
             "t": t,
             "sign": sign
         }
-        resp = self.client.get("public/index.php/index/index/captcha", params=params, timeout=(3, 5))
+        resp = self.client.get("public/index.php/index/index/captcha", params=params, timeout=(3, 8))
 
         content_type = resp.headers.get("content-type", "")
         if "application/json" in content_type or resp.content.startswith(b"{"):
@@ -420,7 +463,7 @@ class XdtyApi:
             "is_vip": is_vip,
             "pay_type": pay_type
         }
-        account = self._uid or self.client.session.cookies.get("PHPSESSID")
+        account = self._uid or _read_session_cookie(self.client.session.cookies)
         key = (str(account), stadium_id, venue_id, date, interval_id) if account else None
         if not _order_lock.acquire(blocking=False):
             return {"status": 0, "info": "已有预约请求处理中，请等待结果", "in_progress": True}
@@ -432,7 +475,7 @@ class XdtyApi:
             if key:
                 _order_contexts[key]=(interval_time,str(area_id),'')
             try:
-                resp = self.client.post("public/index.php/index/Stadium/addOrder", data=data)
+                resp = self.client.post("public/index.php/index/Stadium/addOrder", data=data, timeout=(3, 15))
                 result = resp.json()
                 if resp.status_code >= 400 or not isinstance(result, dict):
                     raise ValueError("无法确认服务端是否已处理预约")

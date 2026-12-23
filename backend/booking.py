@@ -585,14 +585,14 @@ class Booking:
             if (isinstance(qualification, tuple) and qualification[:3] == (self.STADIUM, self.VENUE, self.client.session_generation)
                     and time.monotonic() - qualification[3] < 120):
                 raise QualificationError(qualification[-1])
-            # Submission activates the exact scope even if its query reused it.
+            # Submission activates the exact scope unless getInterval just proved it live.
             from xdty_booking.api.endpoints import XdtyApi
+            check = getattr(self._tls, 'prepare_check', None)
             if isinstance(self.api, XdtyApi):
                 try:
-                    check = getattr(self._tls, 'prepare_check', None)
                     if check is not None:
                         self.api.prepare_candidate_context(self.STADIUM, check)
-                    else:
+                    elif self.api.has_active_context(self.STADIUM) is not True:
                         self.api.warm_context(self.STADIUM)
                 except Cancelled:
                     raise
@@ -608,6 +608,17 @@ class Booking:
                              "interval_id": fresh.interval_id, "area_id": fresh.column_id, "price": "0"}]
                 logger.info("预约预校验 date=%s time=%s", slot.date, slot.time)
                 result = self.api.choose_verify(self.STADIUM, self.VENUE, selected)
+                if (isinstance(result, dict) and result.get("status") == 0
+                        and "参数错误" in str(result.get("info", ""))
+                        and isinstance(self.api, XdtyApi)):
+                    logger.info("预约预校验提示参数错误，强制重新激活场馆上下文并重试 stadium=%s", self.STADIUM)
+                    try:
+                        self.api.prepare_candidate_context(self.STADIUM, check or (lambda: None), force=True)
+                    except Cancelled:
+                        raise
+                    except Exception:
+                        raise RetryLater('学校场馆会话准备暂未完成') from None
+                    result = self.api.choose_verify(self.STADIUM, self.VENUE, selected)
                 business_result("预约预校验完成", result)
                 if isinstance(result, dict) and result.get('status') == -1:
                     raise PreSubmitAuthenticationExpired('学校登录已失效，需要重新验证')

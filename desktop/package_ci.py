@@ -123,6 +123,7 @@ def windows():
         checksum.write_text(f"{digest}  {package.name}\n", encoding="ascii")
         # Preserve the previous installation outside the end-user directory.
         previous = None
+        in_place = False
         if dest.exists():
             if not (dest / "runtime/VERSION").is_file():
                 raise RuntimeError("Unrecognized release/Windows directory; refusing to replace")
@@ -131,15 +132,41 @@ def windows():
             try:
                 dest.rename(previous)
             except PermissionError as exc:
-                raise RuntimeError("请先完全退出 Fitness（包括系统托盘），再重新打包到 release/Windows。") from exc
-        try:
-            stage.rename(dest)
-        except OSError:
-            if previous:
-                previous.rename(dest)
-            raise
-        if previous and previous.exists():
-            shutil.rmtree(previous, ignore_errors=True)
+                # A directory handle (e.g. open Explorer/IDE) blocks renaming release/Windows
+                # even when Fitness is closed. Verify binaries are unlocked before mirroring in place.
+                for probe in (dest / "Fitness.exe", dest / "runtime/python/python.exe"):
+                    if probe.exists():
+                        try:
+                            with probe.open("r+b"):
+                                pass
+                        except OSError:
+                            raise RuntimeError("请先完全退出 Fitness（包括系统托盘），再重新打包到 release/Windows。") from exc
+                in_place = True
+                previous = None
+        if in_place:
+            staged_files = {p.relative_to(stage) for p in stage.rglob("*") if p.is_file()}
+            for rel in sorted(staged_files):
+                target = dest / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(stage / rel, target)
+            for existing in sorted(dest.rglob("*"), reverse=True):
+                rel = existing.relative_to(dest)
+                if existing.is_file() and rel not in staged_files:
+                    existing.unlink()
+                elif existing.is_dir() and not (stage / rel).is_dir():
+                    try:
+                        existing.rmdir()
+                    except OSError:
+                        pass
+        else:
+            try:
+                stage.rename(dest)
+            except OSError:
+                if previous:
+                    previous.rename(dest)
+                raise
+            if previous and previous.exists():
+                shutil.rmtree(previous, ignore_errors=True)
         package.replace(packages / package.name)
         checksum.replace(packages / checksum.name)
         print(dest / "Fitness.exe", packages / package.name, digest)

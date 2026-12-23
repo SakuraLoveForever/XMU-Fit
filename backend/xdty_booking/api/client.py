@@ -1,4 +1,5 @@
 import requests
+from requests.adapters import HTTPAdapter
 from typing import Optional, Dict, Any
 import time
 from datetime import datetime, timezone
@@ -52,6 +53,10 @@ class ApiClient:
     def __init__(self, base_url: str = "https://xdty.xmu.edu.cn/bdlp_h5_fitness_test"):
         self.base_url = base_url.rstrip("/")
         self.session = requests.Session()
+        # 显式配置连接池，保持长连接稳定复用，减少高峰期重复 TCP/TLS 握手
+        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
         # 禁用系统代理干扰，直连校园网系统，防止被本地科学上网代理（Clash/V2Ray等）拦截导致 SSL EOF 异常
         self.session.trust_env = False
         self.session.headers.update(DEFAULT_HEADERS)

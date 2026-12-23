@@ -149,7 +149,7 @@ class ContextLatencyTests(unittest.TestCase):
         self.client.post.side_effect = post
         check = Mock()
         self.api.prepare_candidate_context(13, check)
-        self.assertEqual(calls, [(2, 3), (2, 5)])
+        self.assertEqual(calls, [(3, 6), (3, 8)])
         self.assertEqual(self.api._warmed_stadium, 13)
         self.assertEqual(check.call_count, 3)
         # Reusing the same active scope does not send another activation.
@@ -203,3 +203,88 @@ class ContextLatencyTests(unittest.TestCase):
         self.clock.return_value = 130
         self.poll(13)
         self.assertTrue(self.api.can_query_without_warm(13))
+
+    def test_successful_get_intervals_proves_active_context_and_force_reactivates(self):
+        self.api._warmed_stadium = None
+        self.api._interval_confirmed = None
+        self.api.get_intervals(14, 13)
+        self.assertTrue(self.api.has_active_context(13))
+        self.calls.clear()
+        check = Mock()
+        self.api.prepare_candidate_context(13, check)
+        self.assertEqual(self.calls, [])
+        check.assert_called_once()
+        # Forced recovery clears interval confirmation and re-runs getStadiumDetails.
+        self.api.prepare_candidate_context(13, check, force=True)
+        self.assertEqual(self.calls, ['getStadiumDetails'])
+
+    def test_booking_prepare_skips_redundant_activation_and_recovers_on_choose_verify_param_error(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from booking import Booking, DEFAULT_COURT
+        with TemporaryDirectory() as tmp:
+            booking = Booking('fixture-sid', 'fixture-uid', state_path=Path(tmp) / 'orders.db', multi=True)
+            booking.use_court(DEFAULT_COURT)
+            calls = []
+            choose_calls = 0
+
+            def post(path, **kwargs):
+                nonlocal choose_calls
+                name = path.rsplit('/', 1)[-1]
+                calls.append((name, kwargs.get('timeout')))
+                resp = Mock(status_code=200)
+                if name == 'getInterval':
+                    resp.json.return_value = dict(status=1, info='查询成功', data=dict(
+                        venue_id='14', date_list=[], time_slot_list=[dict(
+                            date='2099-01-01', time_range='19:30-21:00', start_time='19:30', end_time='21:00',
+                            week='4', week_name='周四', slots=[dict(
+                                column_id='67', date='2099-01-01', area_name='爱秋体育馆健身房',
+                                interval_id='101', price='0', selected=0, max_count=30, status='available'
+                            )]
+                        )]
+                    ))
+                elif name == 'chooseVerify':
+                    choose_calls += 1
+                    resp.json.return_value = (dict(status=0, info='参数错误')
+                                              if choose_calls == 1 else dict(status=1, info=''))
+                elif name == 'getStadiumDetails':
+                    resp.json.return_value = dict(status=1, data={})
+                return resp
+
+            def get(path, **kwargs):
+                calls.append((path.rsplit('/', 1)[-1], kwargs.get('timeout')))
+                resp = Mock(status_code=200, headers={'content-type': 'image/png'}, content=b'\x89PNG\r\n\x1a\nfake')
+                return resp
+
+            booking.client.post = Mock(side_effect=post)
+            booking.client.get = Mock(side_effect=get)
+            slots = booking.query()
+            self.assertEqual(calls, [('getInterval', (3, 8))])
+            calls.clear()
+            with booking.fast_path():
+                image = booking.prepare(slots[0])
+            self.assertTrue(image.startswith(b'\x89PNG'))
+            # Skipped redundant getStadiumDetails first; recovered once chooseVerify returned 参数错误.
+            self.assertEqual([name for name, _ in calls], ['chooseVerify', 'getStadiumDetails', 'chooseVerify', 'captcha'])
+            self.assertEqual(calls[0][1], (3, 10))
+            self.assertEqual(calls[1][1], (3, 6))
+            self.assertEqual(calls[3][1], (3, 8))
+
+    def test_duplicate_phpsessid_cookies_do_not_crash_check_login_or_add_order(self):
+        from xdty_booking.api.client import ApiClient
+        client = ApiClient()
+        jar = client.session.cookies
+        jar.set('PHPSESSID', 'old-root', domain='', path='/')
+        jar.set('PHPSESSID', 'old-domain', domain='xdty.xmu.edu.cn', path='/')
+        api = XdtyApi(client)
+        resp = Mock(status_code=200, cookies={}, headers={'Set-Cookie': 'PHPSESSID=new-sid; Path=/'})
+        resp.json.return_value = {'status': 1, 'data': {'order_id': '999'}}
+        client.post = Mock(return_value=resp)
+        result = api.add_order(
+            13, 14, '爱秋', '健身', '健身房', '2099-01-01', '4', '周四',
+            '19:30-21:00', 'dup-cookie-101', '67', 'ABCD',
+        )
+        self.assertEqual(result['status'], 1)
+        ok, sid, _ = api.check_login({'token': 'tok'})
+        self.assertTrue(ok)
+        self.assertEqual(sid, 'new-sid')

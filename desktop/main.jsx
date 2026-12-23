@@ -407,8 +407,8 @@ function PollStepper({ s, send }) {
           type="button"
           className="step-btn"
           aria-label="减少查询间隔"
-          disabled={locked(s) || Number(value) <= 3}
-          onClick={() => commit(Math.max(3, (Number(value) || 10) - 2))}
+          disabled={locked(s) || Number(value) <= 1}
+          onClick={() => commit(Math.max(1, (Number(value) || 10) - 1))}
         >
           −
         </button>
@@ -429,7 +429,7 @@ function PollStepper({ s, send }) {
           className="step-btn"
           aria-label="增加查询间隔"
           disabled={locked(s) || Number(value) >= 60}
-          onClick={() => commit(Math.min(60, (Number(value) || 10) + 2))}
+          onClick={() => commit(Math.min(60, (Number(value) || 10) + 1))}
         >
           +
         </button>
@@ -1179,18 +1179,19 @@ function App() {
                 <div className="cmd-list no-scrollbar">
                   {[
                     ...(s.monitoring
-                      ? [["停止自动预约监控", "ENGINE", () => send("stop")]]
-                      : locked(controls) || s.queued_action || (!s.has_session && !s.offline) ? [] : [["刷新双日场次余量", "SYNC", () => send("refresh")]]),
-                    ...nav.map(([key, name]) => [`前往 · ${name}`, "PAGE", () => go(key)]),
+                      ? [["engine-stop", "停止自动预约监控", "ENGINE", () => send("stop")]]
+                      : locked(controls) || s.queued_action || (!s.has_session && !s.offline) ? [] : [["engine-refresh", "刷新双日场次余量", "SYNC", () => send("refresh")]]),
+                    ...nav.map(([key, name]) => [`page-${key}`, `前往 · ${name}`, "PAGE", () => go(key)]),
                     ...((locked(controls) || s.draining || !s.has_session) ? [] : s.presets || []).filter(Boolean).map((p) => [
+                      `preset-${p.id}`,
                       `切换模板 · ${p.title}`,
                       "PRESET",
                       () => { go("home"); send("template_load", { id: p.id }); },
                     ]),
                   ]
-                    .filter(([label]) => !cmdQuery.trim() || label.toLowerCase().includes(cmdQuery.trim().toLowerCase()))
-                    .map(([label, tag, runAct]) => (
-                      <button key={label} onClick={() => { setCmdOpen(false); runAct(); }}>
+                    .filter(([, label]) => !cmdQuery.trim() || label.toLowerCase().includes(cmdQuery.trim().toLowerCase()))
+                    .map(([id, label, tag, runAct]) => (
+                      <button key={id} onClick={() => { setCmdOpen(false); runAct(); }}>
                         <span>{label}</span>
                         <small>{tag}</small>
                       </button>

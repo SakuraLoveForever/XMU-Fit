@@ -66,7 +66,7 @@ class QueueRunnerTests(unittest.TestCase):
         self.candidate_context_fixture()
         self.api.warm_context.side_effect = ReadTimeout('fixture')
         self.attempt('success')
-        self.api.get_stadium_details.assert_called_once_with(9, timeout=(2, 5))
+        self.api.get_stadium_details.assert_called_once_with(9, timeout=(3, 8))
         self.api.get_intervals.assert_called_once()
         self.api.choose_verify.assert_called_once()
         self.api.add_order.assert_called_once()

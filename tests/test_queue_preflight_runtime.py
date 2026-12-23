@@ -288,3 +288,51 @@ class QueuePreparationTests(unittest.TestCase):
                     self.owner.api.get_intervals.assert_not_called()
                     self.assertTrue(self.runtime.engine.paused)
                 self.owner.api.add_order.assert_not_called()
+
+    def test_final_keepalive_runs_once_at_six_seconds_after_warm_without_re_warming_qualification(self):
+        self.runtime.step()
+        self.clock = self.start - timedelta(seconds=30)
+        self.runtime.step()
+        self.owner.warm_hot_path.assert_called_once()
+        self.owner.api.get_venue_config = Mock(return_value={'status': 1, 'data': {}})
+        self.clock = self.start - timedelta(seconds=6)
+        self.runtime.step()
+        self.runtime.step()
+        self.owner.api.get_venue_config.assert_called_once_with(13, 11, 3, timeout=(1.5, 2.0))
+        self.owner.warm_hot_path.assert_called_once()
+
+    def test_tick_does_not_busy_spin_while_preflighting_or_paused(self):
+        self.runtime.step()
+        self.clock = self.start - timedelta(seconds=6)
+        self.runtime._preflighting = True
+        self.runtime.tick()
+        self.assertEqual(self.app.after.call_args.args[0], 500)
+        self.runtime._preflighting = False
+        self.runtime.engine.paused = True
+        self.runtime.tick()
+        self.assertEqual(self.app.after.call_args.args[0], 500)
+
+    def test_final_keepalive_skips_too_close_to_opening(self):
+        self.runtime.step()
+        self.clock = self.start - timedelta(seconds=30)
+        self.runtime.step()
+        self.owner.api.get_venue_config = Mock(return_value={'status': 1, 'data': {}})
+        self.clock = self.start - timedelta(seconds=2)
+        self.runtime.step()
+        self.owner.api.get_venue_config.assert_not_called()
+
+    def test_tick_wakes_with_millisecond_precision_for_pending_retry(self):
+        self.runtime.step()
+        self.clock = self.start
+        now_naive = self.start.replace(tzinfo=None)
+        self.runtime.engine.tick(now_naive)
+        self.runtime.engine.finish('retry', '暂无名额', now_naive)
+        # Put the second primary task into retry as well so tick() waits for the earliest retry.
+        self.runtime.engine.tick(now_naive)
+        self.runtime.engine.finish('retry', '暂无名额', now_naive)
+        # Both retries are due at start + 5s; at start + 4.85s tick should schedule ~150ms instead of 500ms.
+        self.clock = self.start + timedelta(seconds=4.85)
+        self.runtime.tick()
+        delay = self.app.after.call_args.args[0]
+        self.assertLessEqual(delay, 160)
+        self.assertGreater(delay, 0)

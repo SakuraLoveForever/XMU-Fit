@@ -566,7 +566,7 @@ class Bridge:
                         key,value=text.strip().split('=',1);datetime.fromisoformat(value);activated[key]=value
                 for key in ordered+list(activated):
                     left,right=key.split('-');datetime.strptime(left,'%H:%M');datetime.strptime(right,'%H:%M')
-                if int(candidate['cutoff'])<0:raise ValueError()
+                if isinstance(candidate['cutoff'], bool) or int(candidate['cutoff']) < 0:raise ValueError()
             except (ValueError,TypeError):raise ValueError('策略格式错误，未保存') from None
             for key in ('hook','secret'):
                 if key in v and not isinstance(v[key],str):raise ValueError('通知配置格式错误')

@@ -14,6 +14,7 @@ VALIDATION_TTL = 420
 PREFLIGHT_LEAD = 120
 LOGIN_LEAD = 300
 WARM_LEAD = 30
+FINAL_WARM_LEAD = 6
 KEEPALIVE_INTERVAL = 600
 
 
@@ -31,6 +32,7 @@ class QueueRuntime:
         self._preflight_retry_at = 0.0
         self._last_keepalive = time.monotonic()
         self._prepared_opening = None
+        self._final_warm_opening = None
         self._login_opening = None
         self._wake_clock = None
         self._preflight_epoch = 0
@@ -142,7 +144,7 @@ class QueueRuntime:
             raise ValueError("请等待在途操作结束")
         self.engine.command(action, request)
         if action in ("queue_save", "queue_start", "queue_resume", "queue_stop", "queue_pause"):
-            self._prepared_opening = self._login_opening = None
+            self._prepared_opening = self._final_warm_opening = self._login_opening = None
             self._preflight_epoch += 1
         if action == "queue_save":
             self.version += 1
@@ -290,6 +292,29 @@ class QueueRuntime:
 
             if self.app.work(warm, warmed) is False:
                 self._preflighting = False
+        elif (3 <= lead <= FINAL_WARM_LEAD and self._is_validated(day)
+              and self._prepared_opening == opening and self._final_warm_opening != opening):
+            court = self.engine.first_court(start, day)
+            if court is None:
+                return
+            self._preflighting = True
+            budget = round(max(0.5, min(2.0, (lead - 2.0) / 2)), 2)
+            timeout = (min(1.5, budget), budget)
+
+            def refresh_keepalive():
+                trace('keepalive', '开始')
+                owner.api.get_venue_config(int(court['stadium_id']), int(court['venue_id']), int(court['category_id']), timeout=timeout)
+
+            def refreshed(_result, error):
+                self._preflighting = False
+                trace('keepalive', '失败' if error is not None else '完成', error)
+                if owner is self.app.client and opening == (start, self._token(day)):
+                    self._final_warm_opening = opening
+                if not error and not self.app._closing:
+                    self.step()
+
+            if self.app.work(refresh_keepalive, refreshed) is False:
+                self._preflighting = False
         elif ((PREFLIGHT_LEAD < lead <= LOGIN_LEAD and self._login_opening != opening)
               or (lead > LOGIN_LEAD and time.monotonic() - self._last_keepalive >= KEEPALIVE_INTERVAL)):
             self._preflighting = True
@@ -357,7 +382,7 @@ class QueueRuntime:
                 and self._validated is not None and self._validated[1] <= previous):
             # A stopped event loop or a resumed machine must recheck the ledger.
             self._validated = None
-            self._prepared_opening = self._login_opening = None
+            self._prepared_opening = self._final_warm_opening = self._login_opening = None
         if self.app._test_processing or self.error or self.runner.busy or self._preflighting or self.engine.paused or not self.engine.running:
             return
         try:
@@ -393,12 +418,14 @@ class QueueRuntime:
             return
         delay = 500
         try:
-            upcoming = self.engine.next_start(self._moment())
             self.step()
-            if upcoming and not self.runner.busy and not self._backoff():
-                remaining = (upcoming[0] - self._moment()).total_seconds()
-                if remaining < .5:
-                    delay = max(1, int(remaining * 1000))
+            if not self.runner.busy and not self._preflighting and not self._backoff():
+                moment = self._moment()
+                target = self.engine.next_wake(moment)
+                if target is not None:
+                    remaining = (target - moment).total_seconds()
+                    if remaining < .5:
+                        delay = max(1, int(remaining * 1000))
         except Exception:
             self._halt()
         finally:
