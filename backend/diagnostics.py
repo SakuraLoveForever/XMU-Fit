@@ -38,7 +38,7 @@ _reader = None
 _backups = 3
 _success_history = None
 _exception_history = None
-DISPLAY_LIMIT = 100
+DISPLAY_LIMIT = 500
 # Only regular monitoring queries have a start-to-start interval. Manual reads
 # and the final availability check during submission never inherit this value.
 poll_interval_ms = ContextVar('poll_interval_ms', default=None)
@@ -264,7 +264,7 @@ class LogReader:
 
 
 def read_logs():
-    """返回最近 100 条运行日志和独立保留的最近 100 条预约成功。"""
+    """返回最近 500 条运行日志和独立保留的最近 500 条预约成功。"""
     global _reader
     if _path is None:
         return _error, ''

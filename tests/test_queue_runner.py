@@ -152,6 +152,65 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertEqual([c.kwargs['interval_time'] for c in self.api.add_order.call_args_list],
                          ['19:00-20:00', '17:00-18:00'])
 
+    def test_capacity_refresh_counts_queries_and_logs_changed_courts(self):
+        from copy import deepcopy
+        self.adjacent_fixture()
+        initial = self.api.get_intervals.return_value
+        refreshed = deepcopy(initial)
+        for group in refreshed.time_slot_list:
+            group.slots = [replace(row, selected=1, status='full') for row in group.slots]
+        self.api.get_intervals.side_effect = [initial, refreshed]
+        self.api.add_order.return_value = {'status': 0, 'info': '已满'}
+        with self.assertLogs('fitness', level='INFO') as logs:
+            message = self.attempt('retry')
+        self.assertIn('提交预约失败', message)
+        self.assertIn('已满', message)
+        self.assertEqual(self.api.get_intervals.call_count, 2)
+        self.api.add_order.assert_called_once()
+        summary = next(line for line in logs.output if '队列失败汇总' in line)
+        self.assertIn('queries=2', summary)
+        self.assertIn('submit:1', summary)
+        changes = [line for line in logs.output if '队列场次详情 kind=changed' in line]
+        self.assertTrue(any('time=19:00-20:00' in line and '24:0:已满' in line for line in changes))
+
+    def test_refreshed_second_submission_rejection_counts_both_queries(self):
+        self.adjacent_fixture()
+        self.api.add_order.return_value = {'status': 0, 'info': '已满'}
+        with self.assertLogs('fitness', level='INFO') as logs:
+            message = self.attempt('retry')
+        self.assertIn('提交预约失败', message)
+        self.assertEqual(self.api.get_intervals.call_count, 2)
+        self.assertEqual(self.api.add_order.call_count, 2)
+        self.assertTrue(any('队列失败汇总' in line and 'queries=2' in line for line in logs.output))
+
+    def test_refresh_timeout_preserves_prior_rejection_with_network_cause(self):
+        self.adjacent_fixture()
+        initial = self.api.get_intervals.return_value
+        self.api.get_intervals.side_effect = [initial, TimeoutError('offline')]
+        self.api.add_order.return_value = {'status': 0, 'info': '已满'}
+        with self.assertLogs('fitness', level='INFO') as logs:
+            message = self.attempt('retry')
+        self.assertTrue(message.startswith('场次查询网络异常'), message)
+        self.assertIn('此前提交预约失败', message)
+        self.assertTrue(any('outcomes=network:1' in line and 'queries=1' in line for line in logs.output))
+        self.api.add_order.assert_called_once()
+
+    def test_optional_details_failure_does_not_interrupt_booking(self):
+        with patch('queue_runner.query_details', side_effect=RuntimeError('diagnostic fixture')):
+            self.attempt('success')
+        self.api.add_order.assert_called_once()
+
+    def test_details_handler_failure_does_not_interrupt_booking(self):
+        from diagnostics import logger
+        original = logger.info
+        def logging_failure(message, *args, **kwargs):
+            if message.startswith('队列场次详情'):
+                raise RuntimeError('diagnostic handler fixture')
+            return original(message, *args, **kwargs)
+        with patch('queue_runner.logger.info', side_effect=logging_failure):
+            self.attempt('success')
+        self.api.add_order.assert_called_once()
+
     def test_adjacent_unknown_order_does_not_try_another_neighbor(self):
         self.adjacent_fixture()
         self.api.add_order.return_value = {'outcome_unknown':True, 'status':0}
@@ -237,6 +296,127 @@ class QueueRunnerTests(unittest.TestCase):
         self.assertIn('targets=12:00-13:00', detail)
         self.assertIn('available_times=' + self.tm, detail)
         self.assertIn('selected=未选中符合条件的场次', detail)
+        self.api.add_order.assert_not_called()
+
+    def complete_evening_table(self):
+        from xdty_booking.core.models import DateItem
+        group = self.api.get_intervals.return_value.time_slot_list[0]
+        groups = [replace(group, time_range=f'{hour:02d}:00-{hour + 1:02d}:00',
+                          slots=[replace(row, interval_id=str(hour), price=0)
+                                 for row in group.slots]) for hour in range(16, 21)]
+        response = self.api.get_intervals.return_value
+        response.time_slot_list = groups
+        response.date_list = [DateItem(self.day.replace('-', ''), self.day, '4', '周四')]
+        return groups
+
+    def test_ninety_minute_targets_fail_clearly_inside_complete_hourly_table(self):
+        self.complete_evening_table()
+        self.task['times'] = ['16:30-18:00', '18:00-19:30', '19:30-21:00']
+        with self.assertLogs('fitness', level='INFO') as logs:
+            message = self.attempt('failed')
+        self.assertIn('目标时段不存在', message)
+        self.assertIn('16:30-18:00', message)
+        validation = next(line for line in logs.output if '队列时段校验' in line)
+        self.assertIn('complete=True', validation)
+        self.api.choose_verify.assert_not_called()
+        self.api.add_order.assert_not_called()
+
+    def test_missing_evening_not_conclusive_from_only_early_or_partial_rows(self):
+        for partial in ('early', 'missing-court', 'unlisted-day', 'closed'):
+            with self.subTest(partial=partial):
+                groups = self.complete_evening_table()
+                if partial == 'early':
+                    groups[:] = groups[:1]
+                elif partial == 'missing-court':
+                    groups[-1].slots = groups[-1].slots[:1]
+                elif partial == 'unlisted-day':
+                    self.api.get_intervals.return_value.date_list = []
+                else:
+                    for group in groups:
+                        group.slots = [replace(row, status='unopened') for row in group.slots]
+                self.task['times'] = ['19:30-21:00']
+                self.assertIn('不完整或尚未开放', self.attempt('retry'))
+        self.api.add_order.assert_not_called()
+
+    def test_date_list_accepts_canonical_day_in_date_int_field(self):
+        from xdty_booking.core.models import DateItem
+        self.complete_evening_table()
+        self.api.get_intervals.return_value.date_list = [DateItem(self.day, '01-01', '4', '周四')]
+        self.task['times'] = ['19:30-21:00']
+        self.assertIn('目标时段不存在', self.attempt('failed'))
+
+    def test_partial_missing_target_warns_and_keeps_valid_booking(self):
+        self.complete_evening_table()
+        self.task['times'] = ['19:30-21:00', '20:00-21:00']
+        with self.assertLogs('fitness', level='INFO') as logs:
+            self.attempt('success')
+        self.assertTrue(any('missing=19:30-21:00' in line for line in logs.output))
+        self.assertEqual(self.api.add_order.call_args.kwargs['interval_time'], '20:00-21:00')
+
+    def test_details_first_then_changes_include_all_courts_without_lock_text(self):
+        groups = self.complete_evening_table()
+        self.task['times'] = ['19:30-21:00']
+        # Keep evidence inconclusive so all three attempts remain valid retries.
+        self.api.get_intervals.return_value.date_list = []
+        groups[0].slots[1].lock_reason = 'student private free text'
+        with self.assertLogs('fitness', level='INFO') as first:
+            self.attempt('retry')
+        details = [line for line in first.output if '队列场次详情' in line]
+        self.assertEqual(len(details), 5)
+        self.assertIn('23:1:可约', details[0])
+        self.assertIn('24:0:学校锁定', details[0])
+        self.assertNotIn('student private free text', '\n'.join(first.output))
+        with self.assertLogs('fitness', level='INFO') as unchanged:
+            self.attempt('retry')
+        self.assertFalse(any('队列场次详情' in line for line in unchanged.output))
+        groups[0].slots[0].selected = 1
+        with self.assertLogs('fitness', level='INFO') as changed:
+            self.attempt('retry')
+        changed_rows = [line for line in changed.output if '队列场次详情' in line]
+        self.assertEqual(len(changed_rows), 1)
+        self.assertIn('kind=changed', changed_rows[0])
+        self.assertIn('23:0:已满', changed_rows[0])
+
+    def test_deadline_cancellation_preserves_real_last_failure(self):
+        self.api.get_intervals.side_effect = TimeoutError('offline')
+        self.attempt('retry')
+        self.api.get_intervals.side_effect = None
+        self.task['_deadline_monotonic'] = 0
+        self.assertIn('场次查询网络异常', self.attempt('retry'))
+        self.api.add_order.assert_not_called()
+
+    def test_known_submission_rejection_and_unknown_keep_distinct_outcomes(self):
+        self.api.add_order.return_value = {'status': 0, 'info': '其他拒绝'}
+        self.assertIn('提交预约失败', self.attempt('failed'))
+        self.api.add_order.return_value = {'status': 0, 'outcome_unknown': True}
+        self.assertIn('提交结果待核对', self.attempt('unknown'))
+        self.api.add_order.reset_mock()
+        self.attempt('unknown')
+        self.api.add_order.assert_not_called()
+
+    def test_success_has_no_failure_summary_or_matching_warning(self):
+        with self.assertLogs('fitness', level='INFO') as logs:
+            self.attempt('success')
+        self.assertFalse(any('队列失败汇总' in line for line in logs.output))
+        self.assertTrue(any('INFO:fitness:队列时段校验' in line and 'missing=无' in line for line in logs.output))
+
+    def test_policy_full_and_course_reasons_are_distinct(self):
+        self.app.features.policy.activated[self.tm] = '2099-01-02T00:00:00+08:00'
+        self.assertIn('策略排除', self.attempt('retry'))
+        self.app.features.policy.activated.clear()
+        original = self.api.get_intervals.return_value.time_slot_list[0]
+        original.slots = [replace(row, price=0, selected=1, status='full') for row in original.slots]
+        self.assertIn('暂无可用名额', self.attempt('retry'))
+        original.slots = [replace(row, selected=0, status='locked') for row in original.slots]
+        self.assertIn('教学占用', self.attempt('retry'))
+
+    def test_diagnostic_fields_are_optional_on_legacy_slot_objects(self):
+        from types import SimpleNamespace
+        row = SimpleNamespace(date=self.day, time=self.tm, remaining=0,
+                              column_id='23', key=(self.day, self.tm, '88', '23'))
+        self.task['times'] = ['12:00-13:00']
+        with patch('booking.Booking.query', return_value=[row]):
+            self.assertIn('目标时段未返回', self.attempt('retry'))
         self.api.add_order.assert_not_called()
 
     def test_isolated_court_and_lobby(self):

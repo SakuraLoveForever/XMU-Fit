@@ -56,23 +56,23 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_both_views_are_capped_and_only_booking_success_is_selected(self):
         diag.configure_logging(self.root, max_bytes=1048576)
-        for number in range(125):
+        for number in range(525):
             diag.logger.info('预约成功 date=2026-12-18 time=%02d:%02d-23:59', number // 60, number % 60)
             diag.logger.info('场次查询成功 count=14')
             diag.logger.info('验证码识别成功')
         all_logs, successes = diag.read_logs()
-        self.assertEqual(len(all_logs.splitlines()), 100)
-        self.assertEqual(len(successes.splitlines()), 100)
+        self.assertEqual(len(all_logs.splitlines()), 500)
+        self.assertEqual(len(successes.splitlines()), 500)
         self.assertTrue(all(diag.is_booking_success(line) for line in successes.splitlines()))
         self.assertNotIn('time=00:00', successes)
-        self.assertIn('time=02:04', successes)
-        for number in range(160):
+        self.assertIn('time=08:44', successes)
+        for number in range(560):
             diag.logger.info('普通轮询 %s', number)
         all_logs, after = diag.read_logs()
         self.assertEqual(successes, after)
         self.assertNotIn('预约成功', all_logs)
         saved = json.loads((self.root / 'booking-success.json').read_text(encoding='utf8'))
-        self.assertEqual(len(saved), 100)
+        self.assertEqual(len(saved), 500)
         self.assertEqual(saved, successes.splitlines())
 
     def test_success_history_survives_rotation_and_restart(self):
@@ -100,10 +100,10 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_multiline_exception_counts_as_one_record(self):
         diag.configure_logging(self.root)
-        for number in range(110):
+        for number in range(510):
             diag.logger.info('record %s\ncontinued %s', number, number)
         content = diag.read_log()
-        self.assertEqual(len(diag._reader.records), 100)
+        self.assertEqual(len(diag._reader.records), 500)
         self.assertNotIn('record 9\n', content)
         self.assertIn('record 10\ncontinued 10', content)
 
@@ -260,10 +260,10 @@ class LogWindowTests(unittest.TestCase):
         self.assertEqual(window.clipboard_get(), window.success_text.get('1.0', 'end-1c'))
         window.select_all()
         self.assertTrue(window.success_text.tag_ranges('sel'))
-        for number in range(150):
+        for number in range(550):
             diag.logger.info('poll %s', number)
         window.refresh()
-        self.assertEqual(len(window.text.get('1.0', 'end-1c').splitlines()), 100)
+        self.assertEqual(len(window.text.get('1.0', 'end-1c').splitlines()), 500)
         self.assertIn('date=2026-12-18', window.success_text.get('1.0', 'end-1c'))
 
     def test_log_window_refresh_copy_scroll_directory_and_close_timer(self):

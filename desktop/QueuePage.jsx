@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Check, Pause, Play, Plus, Save, Square, Trash2, X } from "lucide-react";
 import { ExceptionPicker } from "./PlanPickers";
 import { beijingMinute, shifted, toggleTime } from "./policy";
+import { queueSlotState, taskScope } from "./queueSlots";
 import "./queue.css";
 
 const days = [..."一二三四五六日"];
@@ -104,10 +105,10 @@ function summary(t, nowMs) {
   ].filter(Boolean).join(" · ");
 }
 
-function Editor({ task: t, change, slots }) {
+function Editor({ task: t, change, slotState, refreshTimes, canRefresh }) {
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
-  const options = [...new Set([...slots, ...t.times])].sort();
+  const { options } = slotState;
   const range = start + "-" + end;
   return (
     <div className="q-editor">
@@ -197,9 +198,14 @@ function Editor({ task: t, change, slots }) {
             </div>
           )}
           <p className="q-sub">允许的入场时段 · 已选 {t.times.length} 个</p>
+          <div className="q-slot-validation" role="status">
+            <p className={slotState.missing.length ? "q-slot-warning" : "q-sub"}>{slotState.note}</p>
+            <button type="button" disabled={!canRefresh || slotState.loading} onClick={refreshTimes}>核对场馆时段</button>
+          </div>
           <div className="q-slot-chips ux u019" role="group" aria-label="允许的时段">
             {options.map((x) => (
-              <button key={x} type="button" className="u019-chip" aria-pressed={t.times.includes(x)}
+              <button key={x} type="button" className={"u019-chip" + (slotState.missing.includes(x) ? " q-slot-unverified" : "")} aria-pressed={t.times.includes(x)}
+                title={slotState.missing.includes(x) ? "该日官方免费时段表未包含此时段，请核对" : undefined}
                 onClick={() => change({ times: toggleTime(t.times, x).sort() })}>
                 <i><Check size={14} /></i>{x}
               </button>
@@ -271,8 +277,19 @@ function QueueEditor({ s, send, go, pending, setPending }) {
   const enabled = tasks.filter((t) => t.enabled).length;
   const invalidDraft = !!draft && tasks.some(issue);
   const conflict = s.plan?.enabled ? "预约计划已启用（与队列互斥）" : s.monitoring ? "大厅自动监控正在运行" : "";
-  const slots = [...presets.flatMap((p) => p.times || []), ...(s.slots || []).filter((x) => !x.paid).map((x) => x.time)];
   const editingTask = editingIdx >= 0 ? tasks[editingIdx] : null;
+  const editingScopeKey = editingTask ? JSON.stringify([editingTask.id, editingTask.preset, taskScope(editingTask)]) : "";
+  function slotStateFor(task) {
+    return queueSlotState({ ...task, display_date: task.display_date || nextRollingOccurrence(task, clockMs)?.entryDate }, s);
+  }
+
+  function refreshTimes(task) {
+    return send("queue_slot_times", { id: task.id, preset: task.preset, version: queue.version });
+  }
+
+  useEffect(() => {
+    if (editingTask && !editingTask.any_time && !locked && !s.busy && !s.plan?.enabled) refreshTimes(editingTask);
+  }, [editingScopeKey]);
 
   useEffect(() => {
     if (editingIdx < 0) return;
@@ -354,6 +371,9 @@ function QueueEditor({ s, send, go, pending, setPending }) {
         </div>
         {!s.has_session && <p className="q-banner-msg">请先登录学校账号，再添加或启动任务。</p>}
         {queue.message && <p className="q-banner-msg" role="status">{queue.message}</p>}
+        {tasks.some((t) => slotStateFor(t).missing.length) && (
+          <p className="q-slot-warning q-banner-msg" role="status">部分已选时段未出现在对应入场日的场馆时段表中，请打开任务核对。原选择保留，保存不会自动替换时段。</p>
+        )}
         {tasks.some((t) => t.status === "unknown") && (
           <p className="q-danger q-banner-msg">存在结果待核对的任务，请先核对官方订单，避免重复预约。</p>
         )}
@@ -454,6 +474,7 @@ function QueueEditor({ s, send, go, pending, setPending }) {
                 </div>
                 {t.message && <p data-state={t.status}>{t.message}</p>}
                 {issue(t) && <p className="q-danger">{issue(t)}</p>}
+                {!t.any_time && <p className={slotStateFor(t).missing.length ? "q-slot-warning" : "q-sub"}>{slotStateFor(t).note}</p>}
               </article>
             ))}
           </div>
@@ -472,7 +493,9 @@ function QueueEditor({ s, send, go, pending, setPending }) {
             </div>
             <div className="drawer-body">
               <fieldset className="q-drawer-fieldset" disabled={locked}>
-                <Editor task={editingTask} change={(patch) => updateTask(editingIdx, patch)} slots={slots} />
+                <Editor task={editingTask} change={(patch) => updateTask(editingIdx, patch)}
+                  slotState={slotStateFor(editingTask)} refreshTimes={() => refreshTimes(editingTask)}
+                  canRefresh={!locked && !s.busy} />
               </fieldset>
             </div>
             <div className="drawer-foot">

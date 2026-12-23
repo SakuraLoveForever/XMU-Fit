@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -38,9 +39,11 @@ sys.addaudithook(local_only)
                 for width, height in ((1080, 800), (660, 620)):
                     ctx = browser.new_context(viewport=dict(width=width, height=height), reduced_motion='reduce')
                     ctx.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
-                    presets = [dict(id='time', title='羽毛球按时段', times=['13:00-14:00'], court=dict(category_id='3', badminton_mode='time')),
-                               dict(id='court', title='羽毛球固定场地', times=[], any_time=True, court=dict(category_id='3', badminton_mode='court')),
-                               dict(id='gym', title='健身房', times=['19:30-21:00'], court=dict(category_id='8'))]
+                    badminton = dict(category_id='3', stadium_id='13', venue_id='11', area_id='23', badminton_mode='time')
+                    gym = dict(category_id='8', stadium_id='13', venue_id='14', area_id='25')
+                    presets = [dict(id='time', title='羽毛球按时段', times=['13:00-14:00'], court=badminton),
+                               dict(id='court', title='羽毛球固定场地', times=[], any_time=True, court=dict(badminton, badminton_mode='court')),
+                               dict(id='gym', title='健身房', times=['19:30-21:00'], court=gym)]
                     state = dict(tasks=[], version=1, running=False, paused=False, busy=False)
                     saves = []
                     commands = []
@@ -52,6 +55,15 @@ sys.addaudithook(local_only)
                             commands.append((payload['action'], payload['version']))
                         if payload['action'] == 'queue_start':
                             state['running'] = True
+                        if payload['action'] == 'queue_slot_times':
+                            task = next((t for t in state['tasks'] if t['id'] == payload.get('id')), None)
+                            source = task or next(p for p in presets if p['id'] == payload['preset'])
+                            scope = source.get('slot_scope') or source['court']
+                            ranges = [f'{hour:02}:00-{hour + 1:02}:00' for hour in range(9, 21)] if scope['category_id'] == '3' else ['16:30-18:00', '18:00-19:30', '19:30-21:00']
+                            dates = [(date.today() + timedelta(days=i)).isoformat() for i in range(4)]
+                            table = dict(scope=scope, days={day: ranges for day in dates},
+                                         coverage={day: dict(complete=True, opened=True) for day in dates})
+                            state['slot_tables'] = [row for row in state.get('slot_tables', []) if row['scope'] != scope] + [table]
                         if payload['action'] == 'queue_save' and not reject_save:
                             saves.append(payload['tasks'])
                             state['tasks'] = [dict(t, id=t.get('id') or str(i),
@@ -59,6 +71,7 @@ sys.addaudithook(local_only)
                             state['version'] += 1
                             # Existing saved tasks expose capability without requiring court metadata.
                             for task in state['tasks']:
+                                task['slot_scope'] = task.get('slot_scope') or task.get('court')
                                 task.pop('court', None)
                         response = route.fetch(post_data=json.dumps(dict(action='snapshot'))) if payload['action'].startswith('queue_') else route.fetch()
                         data = response.json()
@@ -66,6 +79,7 @@ sys.addaudithook(local_only)
                             data['error'] = '模拟队列保存失败'
                         data.update(queue=state, presets=presets, has_session=True, offline=False,
                             busy=False, submitting=False, monitoring=False, draining=False, login_pending=False)
+                        data.update(court=gym, slots=[dict(date=date.today().isoformat(), time='18:00-19:30', paid=False)])
                         data['plan']['enabled'] = False
                         route.fulfill(response=response, json=data)
 
@@ -81,6 +95,16 @@ sys.addaudithook(local_only)
                     page.get_by_role('button', name='编辑', exact=True).click()
                     option = page.get_by_role('checkbox', name='自动选取附近时段（任意场地）', exact=True)
                     expect(option).not_to_be_checked()
+                    slots = page.get_by_role('group', name='允许的时段', exact=True)
+                    expect(slots.get_by_role('button', name='19:30-21:00', exact=True)).to_have_count(0)
+                    expect(slots.get_by_role('button', name='18:00-19:30', exact=True)).to_have_count(0)
+                    expect(slots.get_by_role('button', name='20:00-21:00', exact=True)).to_be_visible()
+                    page.get_by_label('时段开始', exact=True).fill('16:30')
+                    page.get_by_label('时段结束', exact=True).fill('18:00')
+                    page.get_by_role('button', name='添加', exact=True).click()
+                    expect(slots.get_by_role('button', name='16:30-18:00', exact=True)).to_have_attribute('aria-pressed', 'true')
+                    expect(page.get_by_role('dialog').get_by_text('原选择已保留', exact=False)).to_be_visible()
+                    slots.get_by_role('button', name='16:30-18:00', exact=True).click()
                     option.focus()
                     option.press('Space')
                     expect(option).to_be_checked()
@@ -93,6 +117,8 @@ sys.addaudithook(local_only)
                     assert 'supports_adjacent_times' not in saves[-1][0]
                     page.get_by_role('button', name='编辑', exact=True).click()
                     expect(option).to_be_checked()
+                    expect(slots.get_by_role('button', name='20:00-21:00', exact=True)).to_be_visible()
+                    expect(slots.get_by_role('button', name='19:30-21:00', exact=True)).to_have_count(0)
                     page.get_by_role('button', name='完成编辑', exact=True).click()
                     for label in ('羽毛球固定场地', '健身房', '羽毛球按时段'):
                         dock.get_by_label(label, exact=True).check()
@@ -100,8 +126,12 @@ sys.addaudithook(local_only)
                         page.get_by_role('button', name='编辑', exact=True).last.click()
                         if label == '羽毛球按时段':
                             expect(option).not_to_be_checked()
+                            expect(slots.get_by_role('button', name='19:30-21:00', exact=True)).to_have_count(0)
                         else:
                             expect(option).to_have_count(0)
+                            if label == '健身房':
+                                expect(slots.get_by_role('button', name='13:00-14:00', exact=True)).to_have_count(0)
+                                expect(slots.get_by_role('button', name='19:30-21:00', exact=True)).to_be_visible()
                         page.get_by_role('button', name='完成编辑', exact=True).click()
                     page.get_by_role('button', name='保存队列', exact=True).click()
                     expect(page.get_by_label('队列控制', exact=True).get_by_role('status')).to_have_text('已停止')

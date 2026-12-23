@@ -58,6 +58,26 @@ class QueuePreparationTests(unittest.TestCase):
         self.runtime.runner.attempt = Mock()
         self.runtime.command('queue_start', {})
 
+    def test_preparation_trace_has_ordered_stages_without_session_or_error_text(self):
+        with self.assertLogs('fitness', level='INFO') as trace:
+            self.clock = self.start - timedelta(minutes=5)
+            with patch('identity.IdentityManager.validate', return_value=NS(state='valid')):
+                self.runtime.step()
+            self.clock = self.start - timedelta(minutes=2)
+            self.runtime.step()
+            self.clock = self.start - timedelta(seconds=30)
+            self.owner.warm_hot_path.side_effect = RuntimeError('private-error-detail')
+            self.runtime.step()
+        messages = [r.getMessage() for r in trace.records if r.getMessage().startswith('队列预检')]
+        self.assertEqual([m.split(' date=')[0] for m in messages], [
+            '队列预检开始 stage=login', '队列预检完成 stage=login',
+            '队列预检开始 stage=orders', '队列预检完成 stage=orders',
+            '队列预检开始 stage=qualification', '队列预检失败 stage=qualification'])
+        self.assertTrue(all('date=2099-01-01 opening=07:00:00' in m for m in messages))
+        self.assertIn('RuntimeError', messages[-1])
+        for private in ('private-error-detail', 'fixture-session', 'fixture-owner'):
+            self.assertNotIn(private, str(messages))
+
     def test_preflight_covers_actual_queue_courts_including_backup_once(self):
         self.runtime.step()
         self.app.features.validate_client.assert_called_once()

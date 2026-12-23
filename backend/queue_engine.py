@@ -204,6 +204,8 @@ class QueueEngine:
         recent = sorted(data["results"], reverse=True)
         for task in data["tasks"]:
             row = {k: deepcopy(v) for k, v in task.items() if k != "court"}
+            row["slot_scope"] = {key: task["court"].get(key, "") for key in
+                                 ("category_id", "stadium_id", "venue_id", "area_id", "badminton_mode")}
             row['adjacent_times'] = task.get('adjacent_times', False)
             row['supports_adjacent_times'] = (str(task['court'].get('category_id')) == '3'
                                                and task['court'].get('badminton_mode', 'time') == 'time')
@@ -377,8 +379,8 @@ class QueueEngine:
                     if attempted:
                         records[tid]["failed_at"] = deadline.isoformat()
                         self._failure_clocks[self.owner, tid, key] = (deadline, bound if bound is not None else monotonic_now)
-                        logger.warning('队列任务结束 status=failed title=%s date=%s reason=执行窗口已结束',
-                                       task.get('title', ''), key)
+                        logger.warning('队列任务结束 status=failed title=%s date=%s reason=执行窗口已结束 detail=%s',
+                                       task.get('title', ''), key, records[tid]['message'])
                 elif (tid, key) not in self._next or effective_now >= self._next[tid, key]:
                     attempted = tid in records
                     due = self._next.get((tid, key), start) if attempted else now

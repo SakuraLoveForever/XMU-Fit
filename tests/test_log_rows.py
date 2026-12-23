@@ -94,6 +94,22 @@ class LogRowsTests(unittest.TestCase):
         self.assertEqual(self.row("监控日期 dates=['2[已隐藏]26-12-18', '2[已隐藏]26-12-19']")['message'], '监控日期')
         self.assertEqual(self.row('操作停止 type=SafeError reason=未通过')['message'], '操作停止 未通过')
 
+    def test_detailed_timeline_has_readable_counts_and_cautious_validation(self):
+        details = self.row('队列场次详情 kind=first sport=羽毛球 date=2026-12-24 time=20:00-21:00 courts=3:1:可约,4:0:已满')
+        self.assertEqual(details['module'], '场次')
+        self.assertIn('首轮完整场次', details['message'])
+        self.assertIn('场地 3 余量 1（可约）', details['message'])
+        validation = self.row('队列时段校验 targets=19:30-21:00 timetable=未返回 missing=19:30-21:00 complete=False', 'WARNING')
+        self.assertNotIn('不存在', validation['message'])
+        self.assertIn('本轮未返回的目标时段', validation['message'])
+        self.assertIn('尚未确认时段表完整开放', validation['message'])
+        summary = self.row('队列失败汇总 sport=羽毛球 attempts=49 queries=41 outcomes=full:40,network:8 last=网络超时')
+        self.assertIn('执行轮次 49', summary['message'])
+        self.assertIn('成功查询次数 41', summary['message'])
+        self.assertIn('目标时段无余量 40 次', summary['message'])
+        self.assertIn('网络异常 8 次', summary['message'])
+        self.assertIn('最近原因 网络超时', summary['message'])
+
     def test_request_latency_and_retry_signals(self):
         row = self.row('HTTP method=POST path=x/orderDetails status=200 elapsed_ms=2528.4 headers_ms=2505.3 after_headers_ms=23.1')
         self.assertEqual(row['duration'], '2.528 s')

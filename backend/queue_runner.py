@@ -6,7 +6,7 @@ import time
 from threading import Event
 
 from booking import Booking, Cancelled, RetryLater, SafeError, CapacityFull, AuthenticationExpired, PreSubmitAuthenticationExpired, badminton_mode
-from diagnostics import logger
+from diagnostics import logger, redact
 from policies import BEIJING, SubmissionGuard, now
 
 
@@ -23,12 +23,96 @@ def adjacent_times(slots, day, targets):
     return neighbors - targets
 
 
+def covered_time(target, timetable):
+    """Absence is conclusive only inside a continuous returned time range."""
+    start, end = target.split('-')
+    cursor = start
+    for interval in sorted(timetable):
+        left, right = interval.split('-')
+        if left <= cursor < right:
+            cursor = right
+        if cursor >= end:
+            return True
+    return False
+
+
+def timetable_check(client, slots, day, targets):
+    returned = {s.time for s in slots if s.date == day}
+    missing = targets - returned
+    evidence = getattr(client, '_query_timetable', {}).get(day, {})
+    complete = bool(evidence.get('complete') and evidence.get('opened') and returned
+                    and all(covered_time(t, returned) for t in missing))
+    return returned, missing, complete
+
+
+def failure_kind(message):
+    if message.startswith('提交预约失败'):
+        return 'submit'
+    if '不存在' in message:
+        return 'missing'
+    if '不完整' in message or '未返回' in message:
+        return 'incomplete'
+    if '网络' in message or '超时' in message:
+        return 'network'
+    if '未开放' in message or '暂时受限' in message:
+        return 'unopened'
+    if '验证码' in message:
+        return 'captcha'
+    if '策略' in message:
+        return 'policy'
+    if any(word in message for word in ('教学占用', '学校锁定', '收费')):
+        return 'unavailable'
+    if '已满' in message or '暂无可用' in message:
+        return 'full'
+    return 'other'
+
+
+def query_details(rows, day):
+    details = {}
+    for row in rows:
+        if row.date == day:
+            # Never copy school lock text or area names into diagnostics.
+            reason = getattr(row, 'unavailable_reason', '') or ('可约' if row.remaining > 0 else getattr(row, 'availability_label', '状态未知'))
+            details.setdefault(row.time, []).append((str(row.column_id), row.remaining, reason))
+    return {tm: tuple(sorted(values)) for tm, values in details.items()}
+
+
+def record_query(evidence, client, slots, day, mode, targets, sport, elapsed_ms):
+    """Observe every successful query without changing its rows or booking outcome."""
+    try:
+        evidence['queries'] += 1
+        logger.info('预约阶段耗时 phase=query outcome=success sport=%s elapsed_ms=%.1f', sport, elapsed_ms)
+        rows = (getattr(client, '_candidate_slots', ()) or slots) if mode == 'time' else slots
+        details = query_details(rows, day)
+        for tm in sorted(evidence['details'].keys() | details.keys()):
+            value = details.get(tm, ())
+            if evidence['details'].get(tm) != value:
+                kind = 'first' if not evidence['details'] else 'changed'
+                logger.info('队列场次详情 kind=%s sport=%s date=%s time=%s courts=%s',
+                            kind, sport, day, tm,
+                            ','.join(f'{court}:{remaining}:{reason}' for court, remaining, reason in value) or '本轮未返回')
+        evidence['details'] = details
+        if mode != 'court':
+            returned, missing, complete = timetable_check(client, slots, day, targets)
+            validation = (tuple(sorted(returned)), tuple(sorted(missing)), complete)
+            if validation != evidence['validation']:
+                log = logger.warning if missing else logger.info
+                log('队列时段校验 sport=%s date=%s targets=%s timetable=%s missing=%s complete=%s',
+                    sport, day, ','.join(sorted(targets)), ','.join(sorted(returned)) or '未返回',
+                    ','.join(sorted(missing)) or '无', complete)
+                evidence['validation'] = validation
+    except Exception:
+        # Optional diagnostics must never interrupt a confirmed query or submission.
+        pass
+
+
 class QueueRunner:
     def __init__(self, app):
         self.app = app
         self._cancel = None
         self._rotations = {}
         self._first_queries = {}
+        self._evidence = {}
         self.receipt = None
 
     @property
@@ -49,9 +133,16 @@ class QueueRunner:
         test_token = None
         validated = False
         renewed = False
+        failure_stage = ''
+        last_rejection = ''
         began = time.perf_counter()
         sport = {'2':'乒乓球','3':'羽毛球','8':'健身房','9':'网球'}.get(str(task.get('court', {}).get('category_id')), '其他')
         task = deepcopy(task)
+        evidence_key = (owner.account, task['id'], task['date'], task.get('_planned_start', ''))
+        self._evidence = {k: v for k, v in self._evidence.items() if k[2] >= now().date().isoformat()}
+        evidence = self._evidence.setdefault(evidence_key, dict(details={}, validation=None, attempts=0, queries=0,
+                                                                counts={}, last=''))
+        evidence['attempts'] += 1
         deadline = (datetime.fromisoformat(task['deadline']).replace(tzinfo=BEIJING) if task.get('deadline') else None)
         deadline_monotonic = task.get('_deadline_monotonic', float('inf'))
         if deadline is not None:
@@ -64,7 +155,7 @@ class QueueRunner:
                     ','.join(task.get('times', ())) or '按场地筛选')
 
         def perform():
-            nonlocal test_token, validated, renewed
+            nonlocal test_token, validated, renewed, failure_stage, last_rejection
             # Share authentication, HTTP lock and durable ledger. use_court clears
             # rotation in place, so detach that mutable field before calling it.
             client = copy(owner)
@@ -143,17 +234,20 @@ class QueueRunner:
                     else:
                         logger.info('预约阶段耗时 phase=query_retry outcome=started sport=%s first=%s elapsed_ms=%.1f',
                                     sport, first.strftime('%H:%M:%S.%f')[:-3], (time.perf_counter() - began) * 1000)
+                failure_stage = 'query'
                 slots = client.query()
             except PreSubmitAuthenticationExpired:
                 recover_authentication()
                 return perform()
-            logger.info('预约阶段耗时 phase=query outcome=success sport=%s elapsed_ms=%.1f', sport, (time.perf_counter() - began) * 1000)
+            record_query(evidence, client, slots, day, mode, set(task['times']), sport, (time.perf_counter() - began) * 1000)
             check()
             times = {s.time for s in slots if s.date == day} if mode == "court" else set(task["times"])
             if times and times <= locked.keys():
                 return "success", "所选时段已有官方预约，未重复提交"
             policy = app.features.policy
             use_adjacent = task.get('adjacent_times', False) and mode == 'time'
+            all_rows = (getattr(client, '_candidate_slots', ()) or slots) if mode == 'time' else slots
+            returned, missing, complete = timetable_check(client, slots, day, times)
 
             def choose(rows, excluded, locks):
                 candidates = [s for s in rows if s.key not in excluded]
@@ -175,7 +269,25 @@ class QueueRunner:
                         sport, day, ','.join(sorted(times)) or '无', ','.join(available) or '无',
                         ','.join(sorted(times & locked.keys())) or '无', slot.time if slot is not None else '未选中符合条件的场次')
             if slot is None:
-                return "retry", "目标时段暂无可用名额，等待重试"
+                def unavailable(message):
+                    if missing and mode != 'court':
+                        label = '部分目标时段不存在' if complete else '部分目标时段未返回'
+                        message += '，' + label + '（' + ','.join(sorted(missing)) + '）'
+                    return 'retry', message
+
+                if mode != 'court' and missing == times and times:
+                    if complete and not times.intersection(locked):
+                        return 'failed', '目标时段不存在于学校返回的完整场次表，请修改任务时段（' + ','.join(sorted(missing)) + '）'
+                    return 'retry', '学校返回的场次表不完整或尚未开放，目标时段未返回，等待重试'
+                target_rows = [r for r in all_rows if r.date == day and r.time in times]
+                if target_rows and all(getattr(r, 'occupation', '') == 'closed' for r in target_rows):
+                    return unavailable('目标时段尚未开放，等待重试')
+                if any(r.remaining > 0 and r.time not in locked for r in target_rows):
+                    return unavailable('目标时段被预约策略排除，等待重试')
+                reasons = {getattr(r, 'unavailable_reason', '') for r in target_rows}
+                if reasons and reasons <= {'教学占用', '学校锁定', '收费或价格未知', '状态未知', '未开放'}:
+                    return unavailable('目标时段不可预约（' + '、'.join(sorted(reasons)) + '），等待重试')
+                return unavailable('目标时段暂无可用名额，等待重试')
             logger.info('预约阶段耗时 phase=candidate outcome=success sport=%s elapsed_ms=%.1f', sport, (time.perf_counter() - began) * 1000)
 
             solver = app.prepare_solver()
@@ -188,6 +300,8 @@ class QueueRunner:
                     test_token = app.test_cancellations.prepare(client, slot, test_minutes, cancel_event=guard)
                     check()
                 try:
+                    failure_stage = 'prepare'
+                    client._last_attempt_stage = ''
                     with (client.fast_path(prepare_check=check) if type(client) is Booking else nullcontext()):
                         client.auto_book(slot, solver, guard, submit_gate=allowed)
                     return slot
@@ -196,7 +310,11 @@ class QueueRunner:
                         return UNKNOWN
                     recover_authentication()
                     return perform()
-                except CapacityFull:
+                except CapacityFull as rejection:
+                    failure_stage = getattr(client, '_last_attempt_stage', '')
+                    rejected_stage = failure_stage
+                    if rejected_stage == 'submit':
+                        last_rejection = '提交预约失败，' + str(rejection)
                     # Only an explicit rejection allows another already-authorized candidate.
                     check()
                     if len(attempted) >= 3:
@@ -209,15 +327,19 @@ class QueueRunner:
                         raise
                     # Bound same-response fallback and refresh after any rejected attempt.
                     try:
+                        failure_stage = 'query'
                         slots = client.query()
                     except PreSubmitAuthenticationExpired:
                         recover_authentication()
                         return perform()
+                    record_query(evidence, client, slots, day, mode, times, sport, (time.perf_counter() - began) * 1000)
                     candidates = getattr(client, '_candidate_slots', slots) if mode == 'time' else slots
                     slot = choose(candidates, attempted, client.locked_times(day))
                     if slot is None:
+                        failure_stage = rejected_stage
                         raise
                 except Exception as error:
+                    failure_stage = getattr(client, '_last_attempt_stage', '')
                     # A pending journal entry outranks even a cancellation or timeout.
                     try:
                         if client.slot_state(slot) == "unknown":
@@ -229,6 +351,21 @@ class QueueRunner:
                     raise
 
         def report(status, message, *, keep_validation=False):
+            if status in ('retry', 'failed') and failure_stage == 'submit' and message != '本次任务已停止或到期':
+                message = '提交预约失败，' + message
+            elif status in ('retry', 'failed') and failure_stage == 'query' and last_rejection:
+                message += '，此前' + last_rejection
+            if status in ('retry', 'failed') and message != '本次任务已停止或到期':
+                kind = failure_kind(message)
+                evidence['counts'][kind] = evidence['counts'].get(kind, 0) + 1
+                evidence['last'] = message
+            if message == '本次任务已停止或到期' and evidence['last']:
+                message += '，最近原因为' + evidence['last']
+            if status in ('retry', 'failed'):
+                logger.info('队列失败汇总 sport=%s date=%s attempts=%s queries=%s outcomes=%s last=%s',
+                            sport, task['date'], evidence['attempts'], evidence['queries'],
+                            ','.join(f'{key}:{value}' for key, value in sorted(evidence['counts'].items())) or '无',
+                            redact(evidence['last']) or '无')
             logger.info('预约阶段耗时 phase=total outcome=%s sport=%s elapsed_ms=%.1f', status, sport, (time.perf_counter() - began) * 1000)
             if callable(on_validated):
                 if keep_validation and validated:

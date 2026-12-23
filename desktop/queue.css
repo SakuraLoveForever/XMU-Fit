@@ -355,6 +355,11 @@
 }
 .u019-chip i { display: none; }
 .q-add-time { gap: 6px; font-size: 11.5px; color: #a6b0c8; }
+.q-slot-validation { display: grid; gap: 6px; margin-bottom: 10px; }
+.q-slot-validation p, .q-slot-warning { overflow-wrap: anywhere; line-height: 1.6; }
+.q-slot-validation button { justify-self: start; }
+.q-slot-warning { color: #ffd28c; font-size: 12px; }
+.u019-chip.q-slot-unverified { border-color: #d99d4e; color: #ffdba3; }
 .q-adjacent { margin: 12px 0; }
 .q-adjacent label { display: flex; align-items: center; gap: 8px; }
 .q-adjacent p { line-height: 1.6; }

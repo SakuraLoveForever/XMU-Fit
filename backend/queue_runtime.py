@@ -6,6 +6,7 @@ from datetime import timedelta
 import time
 
 from policies import now
+from diagnostics import logger
 from queue_engine import QueueEngine
 from queue_runner import QueueRunner
 
@@ -33,6 +34,8 @@ class QueueRuntime:
         self._login_opening = None
         self._wake_clock = None
         self._preflight_epoch = 0
+        self._slot_tables = []
+        self._slot_preview = {}
 
     @property
     def occupied(self):
@@ -45,6 +48,8 @@ class QueueRuntime:
             self.error = ""
             self._validated = None
             self._preflight_retry_at = 0.0
+            self._slot_tables = []
+            self._slot_preview = {}
 
     def snapshot(self):
         self._sync_session()
@@ -53,7 +58,66 @@ class QueueRuntime:
             state["message"] = self.error
         state["busy"] = self.runner.busy or self._preflighting
         state["version"] = self.version
+        state["slot_tables"] = self._slot_tables
+        state["slot_preview"] = self._slot_preview
         return state
+
+    def read_slot_times(self, request):
+        """Read a task's own timetable without applying its court to the lobby."""
+        self._sync_session()
+        if request.get("version", self.version) != self.version:
+            raise ValueError("账号或队列已变更，请重新打开任务")
+        a = self.app
+        if self.offline or not a.client:
+            raise ValueError("请先登录学校账号，再核对场馆时段")
+        if (self.occupied or a.features.plan.enabled or a.busy or a.monitoring or a.submitting or a.draining
+                or a.login_process or self.sports.directory.get("loading") or self._slot_preview.get("loading")):
+            raise ValueError("请等待当前操作结束后再核对时段")
+        data = self.engine._sync()
+        task = next((t for t in data["tasks"] if t["id"] == request.get("id")), None)
+        if request.get("id") and task is None:
+            raise ValueError("任务已变更，请重新打开")
+        if task is not None:
+            court = dict(task["court"])
+        else:
+            preset = self.sports._saved().get(request.get("preset"))
+            if not preset:
+                raise ValueError("任务或模板已失效，请重新打开")
+            court = dict(preset["court"])
+        scope = {key: court.get(key, "") for key in
+                 ("category_id", "stadium_id", "venue_id", "area_id", "badminton_mode")}
+        owner = a.client
+        version = self.version
+        self._slot_preview = dict(scope=scope, loading=True, error="")
+        preview = self._slot_preview
+
+        def read():
+            client = copy(owner)
+            client._court_rotation = {}
+            client.use_court(court)
+            rows = client.query()
+            days = {}
+            for row in rows:
+                if row.price == 0:
+                    days.setdefault(row.date, set()).add(row.time)
+            coverage = {day: dict(complete=bool(value.get('complete')), opened=bool(value.get('opened')))
+                        for day, value in getattr(client, '_query_timetable', {}).items()}
+            return dict(scope=scope, days={day: sorted(times) for day, times in days.items()}, coverage=coverage)
+
+        def done(table, error):
+            if self._slot_preview is not preview:
+                return
+            if owner is not a.client or version != self.version:
+                self._slot_preview = {}
+                return
+            self._slot_preview = dict(scope=scope, loading=False,
+                                      error="场馆时段读取失败，现有选择待核验，请稍后重试" if error else "")
+            if not error:
+                self._slot_tables = [t for t in self._slot_tables if t["scope"] != scope] + [table]
+
+        if a.work(read, done) is False:
+            self._slot_preview = dict(scope=scope, loading=False, error="请等待当前操作结束后再核对时段")
+            raise ValueError(self._slot_preview["error"])
 
     def check(self):
         a = self.app
@@ -147,7 +211,14 @@ class QueueRuntime:
         epoch, version, scope = self._preflight_epoch, self.version, self._scope(day)
         session_generation = self._generation()
 
+        def trace(stage, event, error=None):
+            # Log only the exception type. Login and order errors can contain private data.
+            write = logger.warning if error is not None else logger.info
+            write('队列预检%s stage=%s date=%s opening=%s%s', event, stage, day,
+                  start.strftime('%H:%M:%S'), ' error=' + type(error).__name__ if error is not None else '')
+
         def alert(error, stage):
+            trace(stage, '失败' if error is not None else '完成', error)
             from booking import QualificationError
             if stage=='qualification' and not isinstance(error,QualificationError):return
             if (error is not None and owner is self.app.client and self.engine.running
@@ -181,8 +252,12 @@ class QueueRuntime:
                 if not error and not self.app._closing:
                     self.step()
 
-            if self.app.work(lambda: self.app.features.validate_client(
-                    owner, target_days=(day,), queue_courts=courts), done) is False:
+            def validate_orders():
+                trace('orders', '开始')
+                return self.app.features.validate_client(
+                    owner, target_days=(day,), queue_courts=courts)
+
+            if self.app.work(validate_orders, done) is False:
                 self._preflighting = False
         elif (15 <= lead <= WARM_LEAD and self._is_validated(day)
               and self._prepared_opening != opening):
@@ -192,6 +267,7 @@ class QueueRuntime:
             self._preflighting = True
 
             def warm():
+                trace('qualification', '开始')
                 client = copy(owner)
                 client._court_rotation = {}
                 client.use_court(court)
@@ -223,6 +299,8 @@ class QueueRuntime:
             load_solver = bool(prewarm.get()) if prewarm is not None else False
 
             def keepalive():
+                if lead <= LOGIN_LEAD:
+                    trace('login', '开始')
                 from types import SimpleNamespace
                 from identity import IdentityManager
                 manager = IdentityManager(storage=SimpleNamespace(load=self.app.storage_load, save=self.app.storage_save))

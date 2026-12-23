@@ -37,6 +37,21 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(read_history(dict(query='轮转历史'))['history']['total'], 150)
         self.assertEqual(read_history(dict(day='2099-01-01'))['history']['total'], 0)
 
+    def test_day_filter_precedes_expensive_parsing_and_preserves_traceback(self):
+        from log_rows import parse_logs
+        original = self.path.read_text(encoding='utf8')
+        self.path.write_text('2026-12-20 07:00:00 INFO unrelated retained day\n'
+                             'old traceback\n' + original +
+                             '2026-12-22 07:00:00 INFO later day\n', encoding='utf8')
+        with patch('log_history.parse_logs', wraps=parse_logs) as parser:
+            result = read_history(dict(day='2026-12-21', query='ReadTimeout'))['history']
+        self.assertEqual(result['total'], 1)
+        self.assertIn('Traceback evidence', result['rows'][0]['raw'])
+        parsed_text = '\n'.join(call.args[0] for call in parser.call_args_list)
+        self.assertNotIn('unrelated retained day', parsed_text)
+        self.assertNotIn('old traceback', parsed_text)
+        self.assertNotIn('later day', parsed_text)
+
     def test_rejects_invalid_filters(self):
         for values in (dict(page=-1), dict(page=True), dict(start='07:02', end='07:00'), dict(day='../x'), dict(kind='bad'), dict(timeline='true')):
             with self.subTest(values=values), self.assertRaises(ValueError):
@@ -75,7 +90,7 @@ class HistoryTests(unittest.TestCase):
         self.assertIn('执行窗口已结束', last['rows'][-2]['raw'])
         self.assertIn('停止自动预约', last['rows'][-1]['raw'])
 
-    def test_timeline_focuses_on_decisions_and_keeps_priority_retry(self):
+    def test_timeline_keeps_every_stage_and_priority_retry(self):
         self.path.with_name('fitness.log.1').write_text('', encoding='utf8')
         messages = [
             '预约阶段耗时 phase=query_first outcome=started sport=羽毛球 elapsed_ms=24',
@@ -89,10 +104,33 @@ class HistoryTests(unittest.TestCase):
         ]
         self.path.write_text(''.join('2026-12-21 07:00:12 INFO ' + m + '\n' for m in messages), encoding='utf8')
         rows = read_history(dict(timeline=True))['history']['rows']
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), len(messages))
         self.assertIn('query_first', rows[0]['raw'])
-        self.assertIn('优先重试', rows[1]['raw'])
-        self.assertIn('outcome=unknown', rows[2]['raw'])
+        self.assertIn('优先重试', rows[-2]['raw'])
+        self.assertIn('outcome=unknown', rows[-1]['raw'])
+
+    def test_timeline_preserves_preflight_and_full_five_minute_run(self):
+        self.path.with_name('fitness.log.1').write_text(
+            '2026-12-21 06:15:00 INFO HTTP path=/mySubscribe status=200\n'
+            '2026-12-21 06:55:01 INFO HTTP path=/mySubscribe status=200\n'
+            '2026-12-21 06:58:00 INFO 队列预检开始 stage=orders opening=07:00\n'
+            '2026-12-21 06:58:04 INFO 监控订单核对完成 pages=8 details=0\n'
+            '2026-12-21 06:59:31 INFO HTTP path=/getStadiumDetails status=200\n'
+            '2026-12-21 06:59:32 INFO HTTP path=/getVenueConfig status=200\n', encoding='utf8')
+        messages = ['队列任务本轮开始 sport=羽毛球'] + [
+            f'队列场次详情 kind={"first" if i == 0 else "changed"} time=20:00-21:00 courts=A1 row={i}'
+            for i in range(415)] + ['队列失败汇总 queries=41 network=8',
+                                  '队列任务结束 status=failed reason=目标时段不存在']
+        self.path.write_text(''.join('2026-12-21 07:00:00 INFO ' + m + '\n' for m in messages), encoding='utf8')
+        pages = [read_history(dict(day='2026-12-21', timeline=True, page=i))['history'] for i in range(5)]
+        rows = [row for page in pages for row in page['rows']]
+        self.assertEqual(pages[0]['total'], 423)
+        self.assertEqual(len(rows), 423)
+        self.assertEqual(rows[0]['time'], '06:55:01')
+        self.assertIn('getVenueConfig', rows[4]['raw'])
+        self.assertIn('队列任务本轮开始', rows[5]['raw'])
+        self.assertIn('队列失败汇总', rows[-2]['raw'])
+        self.assertIn('目标时段不存在', rows[-1]['raw'])
 
     def test_timeline_keeps_guarded_completion_and_all_terminal_outcomes(self):
         self.path.with_name('fitness.log.1').write_text('', encoding='utf8')

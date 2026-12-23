@@ -2,7 +2,7 @@
 from platform_support import open_folder
 import tkinter as tk
 from tkinter import ttk
-from diagnostics import read_logs, read_exceptions, log_status, is_booking_success
+from diagnostics import DISPLAY_LIMIT, read_logs, read_exceptions, log_status, is_booking_success
 from log_rows import parse_logs
 
 
@@ -46,7 +46,7 @@ class LogWindow(tk.Toplevel):
         body = ttk.Frame(self, padding=12)
         body.pack(fill='both', expand=True)
         ttk.Label(body, text='运行日志', font=('Microsoft YaHei UI', 15, 'bold')).pack(anchor='w')
-        self.info = ttk.Label(body, text='最近 100 条 · 点击事件查看原文')
+        self.info = ttk.Label(body, text='最近 500 条 · 点击事件查看原文')
         self.info.pack(anchor='w', pady=(4, 8))
         actions = ttk.Frame(body)
         actions.pack(fill='x', pady=(0, 8))
@@ -191,7 +191,7 @@ class LogWindow(tk.Toplevel):
                 if is_booking_success(line):
                     source.tag_add('success', f'{number}.0', f'{number}.end')
             source.configure(state='disabled')
-            self.rows[source] = parse_logs(content)[-100:]
+            self.rows[source] = parse_logs(content)[-DISPLAY_LIMIT:]
             changed = True
         if changed:
             rows = [row for entries in self.rows.values() for row in entries]
@@ -199,7 +199,7 @@ class LogWindow(tk.Toplevel):
             self.state_box.configure(values=['全部状态'] + sorted({r.get('status','') for r in rows if r.get('status')}))
             self.render_all()
         path, error = log_status()
-        self.info.configure(text=error or ('最近 100 条 · 按模块、状态和关键词筛选 · 选择事件查看原文' if path else '日志尚未初始化'))
+        self.info.configure(text=error or ('最近 500 条 · 按模块、状态和关键词筛选 · 选择事件查看原文' if path else '日志尚未初始化'))
 
     def show_detail(self, focus=False):
         if not hasattr(self, 'detail'):

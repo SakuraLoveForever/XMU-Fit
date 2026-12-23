@@ -111,6 +111,10 @@ function measure(name) {
   };
 }
 async function verifyLogs(state, update, setFollow, setLogKind) {
+  const realtime = [...document.querySelectorAll('.logs button')].find(button => button.textContent === '返回实时');
+  if (!realtime) throw Error('default booking timeline');
+  realtime.click();
+  await delay(80);
   const toggle = document.querySelector(".log-follow input");
   const output = document.querySelector(".logs .log-rows");
   if (!toggle?.checked || !output) throw Error("log follow default");
@@ -131,40 +135,40 @@ async function verifyLogs(state, update, setFollow, setLogKind) {
   }
   for (const kind of ["all", "success", "error"]) {
     setLogKind(kind);
-    const records = Array.from({length: 101}, (_, i) => kind + " " + i);
+    const records = Array.from({length: 501}, (_, i) => kind + " " + i);
     async function publish(start, end) {
       const value = records.slice(start, end).join("\n");
       update({...state, log_rows: undefined, logs: {...state.logs, [kind]: value}});
       await delay(60);
-      if (Array.from(output.querySelectorAll("[data-raw]")).map(row=>row.dataset.raw).join("\n") !== value) throw Error("log order " + kind);
+      if (Array.from(output.querySelectorAll("[data-raw]")).map(row=>row.dataset.raw).join("\n") !== records.slice(start, end).slice(-500).join("\n")) throw Error("log order " + kind);
       fits("idle", kind);
     }
     function atBottom() {
       return output.scrollHeight > output.clientHeight &&
         Math.abs(output.scrollHeight - output.scrollTop - output.clientHeight) <= 1;
     }
-    await publish(0, 98);
+    await publish(0, 498);
     if (!atBottom()) throw Error("initial tail " + kind);
-    await publish(0, 99);
+    await publish(0, 499);
     if (!atBottom()) throw Error("follow append " + kind);
     setFollow(false);
     await delay(60);
     output.scrollTop = 120;
     const top = output.scrollTop;
-    await publish(0, 100);
+    await publish(0, 500);
     if (toggle.checked || output.scrollTop !== top || atBottom())
       throw Error("paused scroll " + kind);
     setFollow(true);
     await delay(60);
     if (!toggle.checked || !atBottom()) throw Error("resume tail " + kind);
-    await publish(1, 101);
+    await publish(0, 501);
     if (!atBottom()) throw Error("rolling tail " + kind);
     checks.push(kind);
   }
   for (const stage of ["monitoring", "submitting", "stopped"]) {
     for (const kind of ["all", "success", "error"]) {
       setLogKind(kind);
-      const text = Array.from({length:100}, (_, i) => stage + " " + kind + " " + i).join("\n");
+      const text = Array.from({length:500}, (_, i) => stage + " " + kind + " " + i).join("\n");
       update({...state, monitoring: stage === "monitoring", submitting: stage === "submitting",
         log_rows: undefined, logs: {...state.logs, [kind]:text}});
       await delay(60);

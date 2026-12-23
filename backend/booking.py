@@ -125,6 +125,7 @@ class Slot:
     project: str = "健身房"
     category_id: str = "8"
     confirmed_id: str = field(default="", compare=False, repr=False)
+    unavailable_reason: str = field(default="", compare=False)
 
     @property
     def availability_label(self):
@@ -242,7 +243,23 @@ class Booking:
             keys = set()
             any_court = badminton_mode(court) == "time"
             allowed = {str(value) for value in json.loads(court["user_range"])} if any_court else {court["area_id"]}
+            timetable = {}
+            listed_days = set()
+            for item in result.date_list:
+                for value in (item.date, item.date_int):
+                    value = str(value)
+                    if re.fullmatch(r'\d{8}', value):
+                        value = f'{value[:4]}-{value[4:6]}-{value[6:]}'
+                    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+                        listed_days.add(value)
             for group in result.time_slot_list:
+                # A timetable is useful evidence only when every requested court
+                # survived parsing. It never changes slot availability or rotation.
+                info = timetable.setdefault(group.date, dict(complete=group.date in listed_days, opened=False))
+                matching = [raw for raw in group.slots if raw.date == group.date and raw.interval_id
+                            and str(raw.column_id) in allowed]
+                info['complete'] &= ({str(raw.column_id) for raw in matching} == allowed)
+                info['opened'] |= any(raw.status in ('available', 'full') for raw in matching)
                 for raw in group.slots:
                     if raw.date != group.date or not raw.interval_id or str(raw.column_id) not in allowed:
                         continue
@@ -267,11 +284,18 @@ class Booking:
                                 stadium_id=court["stadium_id"], venue_id=court["venue_id"],
                                 campus=court["campus"], venue=court["stadium_name"],
                                 project=court["project_name"], category_id=court["category_id"],
-                                occupation="course" if raw.is_course_occupied and not empty_court else ("available" if raw.status == "available" else ("closed" if raw.status in ("closed", "unopened") else "unknown")))
+                                occupation="course" if raw.is_course_occupied and not empty_court else ("available" if raw.status == "available" else ("closed" if raw.status in ("closed", "unopened") else "unknown")),
+                                unavailable_reason=('收费或价格未知' if raw.price != 0 else
+                                    '教学占用' if raw.is_course_occupied and not empty_court else
+                                    '学校锁定' if is_badminton(court) and raw.lock_reason else
+                                    '未开放' if raw.status in ('closed', 'unopened') else
+                                    '已满' if raw.selected >= raw.max_count or raw.status == 'full' else
+                                    '状态未知' if not available else ''))
                     if slot.key in keys:
                         raise SafeError("服务器返回重复场次，无法确认对应关系")
                     keys.add(slot.key)
                     slots.append(slot)
+            self._query_timetable = timetable
             if any_court and not exact:
                 self._candidate_slots = tuple(slots)
                 grouped = {}
@@ -649,6 +673,7 @@ class Booking:
             self._prepared = None
             # 先持久化 unknown，断电或响应丢失后都不能自动重试下单。
             logger.info("提交预约 date=%s time=%s", slot.date, slot.time)
+            self._last_attempt_stage = 'submit'
             submit_started = time.perf_counter()
             try:
                 result = self.api.add_order(
@@ -1094,6 +1119,7 @@ class Booking:
     def auto_book(self, slot, solver, cancel_event=None, submit_gate=None, *, recheck=None, retry_wait=0.12):
         """每轮最多三个全新验证码，未知下单结果永远不重试。"""
         for attempt in range(3):
+            self._last_attempt_stage = 'prepare'
             logger.info("自动验证码处理 attempt=%s", attempt+1)
             self._cancelled(cancel_event)
             phase_at = time.perf_counter()

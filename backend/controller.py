@@ -235,6 +235,14 @@ class Bridge:
         all_log,success=read_logs()
         from log_rows import parse_logs
         log_texts = dict(all=all_log, success=success, error=read_exceptions())
+        # These inputs have already been redacted by diagnostics. Reuse display
+        # rows for unchanged sources instead of repeating parsing every snapshot.
+        cached_logs = getattr(self, '_log_rows_cache', {})
+        self._log_rows_cache = {
+            key: cached_logs[key] if key in cached_logs and cached_logs[key][0] == value
+            else (value, parse_logs(value)) for key, value in log_texts.items()
+        }
+        log_rows = {key: [dict(row) for row in cached[1]] for key, cached in self._log_rows_cache.items()}
         plan={k:getattr(f,k).get() for k in PLAN_FIELDS}
         plan["weekly_priority"] = f.plan.weekly_priority
         plan["weekly_rules"] = dict(f.plan.weekly_rules)
@@ -271,7 +279,7 @@ class Bridge:
             slots=[dict(locked=a.slot_locks.get(s.date,{}).get(s.time,""),paid=s.price!=0,date=s.date,time=s.time,remaining=s.remaining,selected=s.selected,max_count=s.max_count,occupation=s.occupation,label=s.availability_label,area_name=s.area_name) for s in a.slots],
             queue=self.tasks.snapshot(),plan=plan,orders={'scope_key':self.sports.receipt_scope(),'loading':orders.loading,'cancel_message':self.sports.cancel_message,'status':orders.status.get(),'kind':orders.kind.get(),'page':orders.page+1,'total':len(orders.filtered()),'records':records},
             stats={'text':f.stats_view.text.get('1.0','end-1c'),'days':f.stats_view.days,'retention':f.stats_view.retention.get()},settings=settings,
-            logs=log_texts,log_rows={key:parse_logs(value) for key,value in log_texts.items()},runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
+            logs=log_texts,log_rows=log_rows,runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
             diagnostics={'running':bool(self._diag and self._diag.running),'records':[{'time':time.strftime('%H:%M:%S',time.localtime(r.timestamp)),'host':r.host,'elapsed_ms':round(r.elapsed_ms,1),'state':r.state} for r in (list(self._diag.records) if self._diag else [])]},
             notice=self.notice.active,
             ui={'visible':self.visible,'page':self.page,'revision':self.revision})
@@ -326,6 +334,8 @@ class Bridge:
             return (self._history_reader.start(request) if action == 'log_history'
                     else self._history_reader.poll(request))
         if action=='snapshot':pass
+        elif action == 'queue_slot_times':
+            self.tasks.read_slot_times(request)
         elif action in ('queue_save','queue_start','queue_stop','queue_pause','queue_resume'):
             self.tasks.command(action, request)
         elif action in ('update_check', 'update_download', 'update_releases', 'update_online', 'update_install'):

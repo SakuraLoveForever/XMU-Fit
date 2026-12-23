@@ -37,7 +37,7 @@ def _summary(message, module):
             labels = dict(orderDetails='查询订单详情', mySubscribe='预约列表', getInterval='查询场次',
                           chooseVerify='预约预校验', captcha='获取验证码', addOrder='提交预约',
                           cancelOrder='取消预约', checkLogin='验证登录', getStadiumDetails='场馆详情',
-                          getStadiumList='场馆列表', getCategoryStadium='运动分类场馆')
+                          getVenueConfig='场馆预约配置', getStadiumList='场馆列表', getCategoryStadium='运动分类场馆')
             label = next((v for k, v in labels.items() if k.lower() == endpoint.lower()), '网络请求')
             suffix = ' · 请求失败' if '请求失败' in message else ' · 服务端要求退避' if '退避信号' in message else ''
             kind = re.search(r'\berror_kind=(\w+)\b', message)
@@ -86,8 +86,29 @@ def _summary(message, module):
     clean = re.sub(r'\b(?:type=\w+|in_flight=False|reason=)', '', clean)
     clean = clean.replace('in_flight=True', '仍有请求正在提交')
     clean = clean.replace('priority=latest', '较晚优先').replace('priority=earliest', '较早优先')
+    if message.startswith('队列预检'):
+        clean = re.sub(r'\bstage=(login|orders|qualification)\b',
+                       lambda m: dict(login='登录检查', orders='订单核对', qualification='场馆资格与会话准备')[m[1]], clean)
+    if message.startswith('队列场次详情'):
+        clean = clean.replace('kind=first', '首轮完整场次').replace('kind=changed', '场次变化')
+        clean = re.sub(r'\bcourts=(\S+)', lambda m: '场地详情 ' + '，'.join(
+            f'场地 {parts[0]} 余量 {parts[1]}（{parts[2]}）' if len(parts := item.split(':', 2)) == 3 else item
+            for item in m[1].split(',')), clean)
+    if message.startswith('队列时段校验'):
+        clean = clean.replace('complete=True', '已确认时段表完整并开放').replace('complete=False', '尚未确认时段表完整开放')
+    if message.startswith('队列失败汇总'):
+        outcomes = re.search(r'\boutcomes=(\S+)', clean)
+        labels = dict(missing='目标时段不存在', incomplete='时段表不完整', network='网络异常', unopened='尚未开放',
+                      captcha='验证码异常', full='目标时段无余量', submit='提交失败', other='其他原因')
+        if outcomes:
+            counts = '，'.join(f'{labels.get(key, key)} {count} 次' for item in outcomes[1].split(',')
+                              if len(pair := item.split(':', 1)) == 2 for key, count in [pair]) or outcomes[1]
+            clean = clean[:outcomes.start()] + '分类统计 ' + counts + clean[outcomes.end():]
+        for field, label in (('attempts', '执行轮次'), ('queries', '成功查询次数'), ('last', '最近原因')):
+            clean = re.sub(r'\b' + field + '=', label + ' ', clean)
     for field, label in (('available_times', '当日有余量时段'), ('locked_times', '已锁定目标时段'),
-                         ('targets', '目标时段'), ('selected', '选中时段'), ('error_type', '异常类型'), ('remaining', '余量')):
+                         ('targets', '目标时段'), ('selected', '选中时段'), ('error_type', '异常类型'), ('remaining', '余量'),
+                         ('timetable', '校方时段'), ('missing', '本轮未返回的目标时段'), ('courts', '场地详情'), ('opening', '计划启动')):
         clean = re.sub(r'\b' + field + r'=', label + ' ', clean)
     return ' '.join(clean.split())
 
@@ -109,7 +130,7 @@ def _module(message):
         return '登录'
     if any(w in message for w in ('核对', '订单', '防重', '历史')):
         return '订单'
-    if any(w in message for w in ('场次查询', '监控轮询', 'poll ', 'query retry')):
+    if any(w in message for w in ('场次查询', '队列场次详情', '队列时段校验', '监控轮询', 'poll ', 'query retry')):
         return '场次'
     if any(w in message for w in ('自动预约', '监控日期', '任务', '停止蹲守', 'END ')):
         return '任务'
@@ -170,7 +191,10 @@ def _status(message, level, module, http):
     return '信息'
 
 
+@lru_cache(maxsize=2048)
 def _row(raw):
+    # Only _parse's redacted records reach this cache. A rolling display window
+    # reuses unchanged rows instead of reinterpreting all 500 for each append.
     first = raw.split('\n', 1)[0]
     match = LOG_START.match(first)
     message = match['message'] if match else first

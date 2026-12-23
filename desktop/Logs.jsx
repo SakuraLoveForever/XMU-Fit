@@ -1,6 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Copy, Search } from "lucide-react";
 import "./logs.css";
+import { beijingMinute } from "./policy";
+
+const todayInBeijing = () => beijingMinute().slice(0, 10);
 
 const tones = {
   预约成功: "green", 已送达: "green",
@@ -49,33 +52,67 @@ export default function Logs({ s, send, follow, setFollow, kind, set }) {
   const [query, setQuery] = useState("");
   const [copied, setCopied] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(-1);
-  const [history, setHistory] = useState(false);
-  const [timeline, setTimeline] = useState(false);
+  const [history, setHistory] = useState(true);
+  const [timeline, setTimeline] = useState(true);
   const [archive, setArchive] = useState(null);
-  const [day, setDay] = useState("");
+  const [day, setDay] = useState(todayInBeijing);
+  const [followToday, setFollowToday] = useState(true);
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [page, setPage] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [clearing, setClearing] = useState(true);
   const [historyError, setHistoryError] = useState("");
+  const filterKey = useRef("");
+  const preserveScroll = useRef(false);
+  const running = !!(s.monitoring || s.submitting || s.queue?.running || s.queue?.busy);
+  const wasRunning = useRef(running);
+
+  useEffect(() => { set("all"); }, []);
 
   useEffect(() => {
-    if (!history) return;
+    if (!followToday) return;
+    const timer = setInterval(() => setDay(todayInBeijing()), 30000);
+    return () => clearInterval(timer);
+  }, [followToday]);
+
+  useEffect(() => {
+    const finished = wasRunning.current && !running;
+    wasRunning.current = running;
+    if (!history || !timeline || day !== todayInBeijing()) return;
+    if (finished) setRefresh(v => v + 1);
+    if (!running) return;
+    const timer = setInterval(() => setRefresh(v => v + 1), 10000);
+    return () => clearInterval(timer);
+  }, [history, timeline, day, running]);
+
+  useEffect(() => {
+    if (!history) { filterKey.current = ""; return; }
     let active = true;
+    const key = JSON.stringify([day, start, end, query, module, kind, page, timeline]);
+    const background = filterKey.current === key;
+    filterKey.current = key;
+    preserveScroll.current = background;
+    setClearing(!background);
     setLoading(true);
     const timer = setTimeout(async () => {
-      let result = await send("log_history", { day, start, end, query, module, kind, page, timeline });
-      const job = result?.history_job;
-      while (active && job && result && !result.history && !result.error) {
-        await new Promise(resolve => setTimeout(resolve, 250));
+      let result;
+      try {
+        result = await send("log_history", { day, start, end, query, module, kind, page, timeline });
+        const job = result?.history_job;
+        while (active && job && result && !result.history && !result.error) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          if (!active) return;
+          result = await send("log_history_result", { job });
+        }
         if (!active) return;
-        result = await send("log_history_result", { job });
+        setLoading(false);
+        setHistoryError(result?.error || (!result?.history ? "历史日志读取失败" : ""));
+        if (result?.history) { setArchive(result.history); if (!background) setSelectedIdx(-1); }
+      } catch {
+        if (active) { setLoading(false); setHistoryError("历史日志读取失败，请重试"); }
       }
-      if (!active) return;
-      setLoading(false);
-      setHistoryError(result?.error || (!result?.history ? "历史日志读取失败" : ""));
-      if (result?.history) { setArchive(result.history); setSelectedIdx(-1); }
     }, 250);
     return () => { active = false; clearTimeout(timer); };
   }, [history, day, start, end, query, module, kind, page, refresh, timeline]);
@@ -83,10 +120,10 @@ export default function Logs({ s, send, follow, setFollow, kind, set }) {
   useEffect(() => { setPage(0); }, [day, start, end, query, module, kind, timeline]);
 
   const rows = useMemo(
-    () => history ? archive?.rows || [] : (Array.isArray(s.log_rows?.[kind]) ? s.log_rows[kind] : fallbackRows(s.logs?.[kind])).slice(-100),
+    () => history ? archive?.rows || [] : (Array.isArray(s.log_rows?.[kind]) ? s.log_rows[kind] : fallbackRows(s.logs?.[kind])).slice(-500),
     [s.log_rows, s.logs, kind, history, archive],
   );
-  const visible = history ? (loading || historyError ? [] : rows) : rows.filter(
+  const visible = history ? ((loading && clearing) || historyError ? [] : rows) : rows.filter(
     (r) =>
       (!module || r.module === module) &&
       Object.values(r).join(" ").toLowerCase().includes(query.trim().toLowerCase()),
@@ -101,7 +138,7 @@ export default function Logs({ s, send, follow, setFollow, kind, set }) {
     const box = output.current;
     const changed = previous.current !== signature;
     if (follow && !history && changed) box.scrollTop = box.scrollHeight;
-    else if (history && changed) box.scrollTop = 0;
+    else if (history && changed && !preserveScroll.current) box.scrollTop = 0;
     previous.current = signature;
   }, [signature, kind, follow, history]);
 
@@ -127,8 +164,8 @@ export default function Logs({ s, send, follow, setFollow, kind, set }) {
   }
 
   function openTimeline() {
-    const today = new Date();
-    setDay(`${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`);
+    setDay(todayInBeijing());
+    setFollowToday(true);
     setStart(""); setEnd(""); setQuery(""); setModule(""); set("all");
     setPage(0); setSelectedIdx(-1); setTimeline(true); setHistory(true);
     setRefresh(v => v + 1);
@@ -158,11 +195,11 @@ export default function Logs({ s, send, follow, setFollow, kind, set }) {
           <Copy size={12} />复制
         </button>
         <button className="log-copy-btn" aria-pressed={history} onClick={() => { setHistory(!history); setTimeline(false); setModule(""); setSelectedIdx(-1); }}>{history ? "返回实时" : "历史日志"}</button>
-        <button className="log-copy-btn" onClick={openTimeline}>今日预约时间线</button>
+        <button className="log-copy-btn" aria-pressed={history && timeline && day === todayInBeijing()} onClick={openTimeline}>今日预约时间线</button>
       </div>
 
       {history && <div className="v-glass log-topbar log-history" aria-label="历史日志筛选">
-        <label>日期<input className="v-recess" type="date" aria-label="日志日期" value={day} onChange={e => setDay(e.target.value)} /></label>
+        <label>日期<input className="v-recess" type="date" aria-label="日志日期" value={day} onChange={e => { setFollowToday(false); setDay(e.target.value); }} /></label>
         <label><input type="checkbox" checked={timeline} onChange={e => setTimeline(e.target.checked)} />仅预约执行事件</label>
         <label>从<input className="v-recess" type="time" step="1" aria-label="日志开始时间" value={start} onChange={e => setStart(e.target.value)} /></label>
         <label>至<input className="v-recess" type="time" step="1" aria-label="日志结束时间" value={end} onChange={e => setEnd(e.target.value)} /></label>
@@ -170,9 +207,9 @@ export default function Logs({ s, send, follow, setFollow, kind, set }) {
         <button className="log-copy-btn" disabled={loading || !archive?.page} onClick={() => setPage(archive.page - 1)}>上一页</button>
         <span role="status">{loading ? "读取中…" : historyError || `共 ${archive?.total || 0} 条 · 第 ${archive?.pages ? archive.page + 1 : 0}/${archive?.pages || 0} 页`}</span>
         <button className="log-copy-btn" disabled={loading || !archive || archive.page + 1 >= archive.pages} onClick={() => setPage(archive.page + 1)}>下一页</button>
-        <small>{archive?.note || "按需读取本机保留的日志，每页 100 条"}</small>
+        <small>{archive?.note || "从首条记录开始，每页 100 条，可翻页查看全部"}{timeline && running && day === todayInBeijing() ? " · 执行期间每 10 秒自动刷新" : ""}</small>
       </div>}
-      {!history && <small className="log-retention-note">实时仅显示最近 100 条，早前记录可查看历史日志或今日预约时间线。</small>}
+      {!history && <small className="log-retention-note">实时仅显示最近 500 条，早前记录可查看历史日志或今日预约时间线。</small>}
 
       <div className="logs-split">
         <div className="v-glass log-table-card">
