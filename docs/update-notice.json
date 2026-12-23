@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.16",
+  "id": "v1.1.17",
   "enabled": true,
-  "version": "1.1.16",
-  "title": "发现新版本 v1.1.16",
-  "message": "本次更新\n• 修复多任务预约中删除任务后「开始队列」按钮变灰的问题\n• 点击「开始队列」会先保存当前修改，再按新队列启动",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.16"
+  "version": "1.1.17",
+  "title": "发现新版本 v1.1.17",
+  "message": "本次更新\n• 多任务编辑器按项目、场馆和预约模式显示时段，避免把健身房时段列为羽毛球候选\n• 区分目标时段不存在、暂无名额、网络异常及提交阶段的问题\n• 预约时核对入场日的场次表\n• 运行日志默认打开今日预约时间线，可从预检开始逐页查看\n• 实时日志从最近 100 条扩展到最近 500 条\n• 请检查旧任务，尤其是曾从其他项目选入的时段",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.17"
 }
