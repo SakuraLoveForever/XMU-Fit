@@ -57,6 +57,39 @@ def apply_weekly_rules(plan, raw, *, court):
                 raise ValueError(f"日期例外 {entry} 已开启，请为该入场日设置时段")
 
 
+def _available_free_slots(app):
+    slots = getattr(app, "slots", None) or ()
+    return {s.time for s in slots if getattr(s, "price", 0) == 0 and getattr(s, "time", "")}
+
+
+def _validate_times_for_current_venue(times, app, *, court_mode=False):
+    if court_mode:
+        return
+    available = _available_free_slots(app)
+    if not available:
+        return
+    invalid = list(dict.fromkeys(t for t in times if t not in available))
+    if invalid:
+        from scheduling import format_court
+        court = getattr(getattr(app, "client", None), "court", None)
+        label = format_court(court) or "当前场馆"
+        raise ValueError(f"时段 {'、'.join(invalid)} 不属于「{label}」，请移除失效时段或切回对应场馆后重选")
+
+
+def _validate_plan_slots(candidate, app):
+    if app.badminton_mode() == "court" or candidate.mode != "weekly":
+        return
+    chosen = []
+    for day in candidate.weekdays:
+        rule = candidate.weekly_rules.get(str(day))
+        if isinstance(rule, dict):
+            chosen.extend(rule.get("times", ()))
+    for rule in candidate.exceptions.values():
+        if isinstance(rule, dict) and not rule.get("rest"):
+            chosen.extend(rule.get("times", ()))
+    _validate_times_for_current_venue(chosen, app, court_mode=False)
+
+
 class Bridge:
     tasks = None
 
@@ -243,18 +276,24 @@ class Bridge:
             else (value, parse_logs(value)) for key, value in log_texts.items()
         }
         log_rows = {key: [dict(row) for row in cached[1]] for key, cached in self._log_rows_cache.items()}
+        from scheduling import court_key
+        from booking import DEFAULT_COURT
+        court = a.client.court if hasattr(a.client,"court") and isinstance(a.client.court,dict) else DEFAULT_COURT
         plan={k:getattr(f,k).get() for k in PLAN_FIELDS}
         plan["weekly_priority"] = f.plan.weekly_priority
         plan["weekly_rules"] = dict(f.plan.weekly_rules)
         plan["has_saved_once"] = bool(f.plan.once)
+        plan["court"] = f.plan.court
+        plan["court_mismatch"] = bool(
+            f.plan.court and getattr(a.client, "court", None)
+            and court_key(f.plan.court) != court_key(a.client.court)
+        )
         plan["day_rules"] = {str(i+1): f.plan.weekly_rules[str(i)] for i in range(7)
                              if isinstance(f.plan.weekly_rules.get(str(i)),dict)}
         plan["day_rules"].update({k:v for k,v in f.plan.exceptions.items() if isinstance(v,dict)})
         plan.update(enabled=f.plan.enabled,status=f.plan_status.get(),preview=f.preview.get('1.0','end-1c'))
         orders=f.orders
         self.sports.sync()
-        from booking import DEFAULT_COURT
-        court = a.client.court if hasattr(a.client,"court") and isinstance(a.client.court,dict) else DEFAULT_COURT
         records=[dict(display_key=self.sports.display_token(r),order_key=self.sports.display_token(r,order_only=True),cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details,qr_payload=r.qr_payload if r.state == 'active' and not orders.loading else '') for r in getattr(orders,'visible',())]
         settings={k:getattr(f,k).get() for k in SETTING_FIELDS}
         settings["recovery_status"] = getattr(self, "recovery_status", "")
@@ -447,6 +486,7 @@ class Bridge:
                 values = dict(self.values(request))
                 values.pop("window", None)  # Older desktop clients still send this field.
                 has_rules = "weekly_rules" in values
+                bind_court = values.pop("bind_court", False) is True
                 weekly_priority = values.pop("weekly_priority", None)
                 weekly_rules = values.pop("weekly_rules", None)
                 self.set_vars(f,values,PLAN_FIELDS)
@@ -466,6 +506,20 @@ class Bridge:
                 except ValueError:
                     self.set_vars(f,old,PLAN_FIELDS)
                     raise
+            from scheduling import court_key, format_court, plan_court_info
+            current_court = getattr(getattr(a, "client", None), "court", None)
+            if action != 'plan_preview':
+                if (not has_rules and not bind_court and action == 'plan_enable' and candidate.court and current_court
+                        and court_key(candidate.court) != court_key(current_court)):
+                    self.set_vars(f, old, PLAN_FIELDS)
+                    raise ValueError(f"当前计划保存于「{format_court(candidate.court)}」，与当前场馆「{format_court(current_court)}」不一致，请先切回对应场馆或重新选择时段")
+                try:
+                    _validate_plan_slots(candidate, a)
+                except ValueError:
+                    self.set_vars(f, old, PLAN_FIELDS)
+                    raise
+                if has_rules or bind_court or (candidate.court is None and current_court is not None):
+                    candidate.court = plan_court_info(current_court)
             if action == 'plan_enable' or (action == 'plan_save' and f.plan.enabled):
                 f.enable_plan(candidate)
             elif action == 'plan_save':
@@ -503,12 +557,22 @@ class Bridge:
                 self.set_vars(f,self.values(request),fields)
                 if f.rule_priority.get() not in ('latest','earliest'):raise ValueError()
                 if f.rule_day.get() not in [str(x) for x in range(1,8)]:datetime.strptime(f.rule_day.get(),'%Y-%m-%d')
+                parsed_times = []
                 for time_range in f.rule_times.get().split(','):
                     if time_range.strip():
                         start,end=time_range.strip().split('-');datetime.strptime(start,'%H:%M');datetime.strptime(end,'%H:%M')
+                        if start >= end:
+                            raise ValueError()
+                        parsed_times.append(time_range.strip())
             except (ValueError,TypeError):
                 self.set_vars(f,old,fields)
                 raise ValueError('日期或时段格式错误') from None
+            if not f.rule_rest.get() and parsed_times:
+                try:
+                    _validate_times_for_current_venue(parsed_times, a, court_mode=a.badminton_mode() == "court")
+                except ValueError:
+                    self.set_vars(f, old, fields)
+                    raise
             f.save_day_rule()
         elif action=='daily_limit':
             self.editable()

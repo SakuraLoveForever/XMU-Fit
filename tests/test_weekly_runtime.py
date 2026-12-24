@@ -90,3 +90,22 @@ class WeeklyRuntimeTests(unittest.TestCase):
         self.trigger()
         self.assertFalse(self.app.monitoring)
         self.assertIn(self.when.isoformat(), self.f.completed_plans)
+
+    def test_court_mismatch_skips_due_plan_without_polling(self):
+        self.f.plan.court = dict(category_id="8", stadium_id="16", venue_id="14", area_id="67",
+                                 stadium_name="翔安校区健身房", project_name="健身房", name="爱秋体育馆健身房")
+        self.app.client.court = dict(category_id="9", stadium_id="25", venue_id="33", area_id="205",
+                                     stadium_name="翔安校区一期网球场", project_name="网球", name="5号场")
+        self.f.event = Mock()
+        self.trigger()
+        self.assertFalse(self.app.monitoring)
+        self.assertIn(self.when.isoformat(), self.f.completed_plans)
+        self.assertIn("目标场馆不一致", self.f.plan_status.get())
+        self.f.event.assert_called_once()
+
+    def test_occupied_queue_blocks_plan_tick(self):
+        from types import SimpleNamespace
+        self.app.booking_queue = SimpleNamespace(occupied=True)
+        self.trigger()
+        self.assertFalse(self.app.monitoring)
+        self.assertNotIn(self.when.isoformat(), self.f.completed_plans)

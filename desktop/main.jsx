@@ -1116,7 +1116,7 @@ function App() {
               ) : page === "logs" ? (
                   <Logs s={s} send={send} follow={follow} setFollow={setFollow} kind={logKind} set={setLogKind} />
               ) : (
-                <Pages key={initialTab} page={page} send={send} s={{ ...controls, initialTab }} browserMode={browserMode} />
+                <Pages key={initialTab} page={page} send={send} go={go} s={{ ...controls, initialTab }} browserMode={browserMode} />
               )}
             </div>
           </main>

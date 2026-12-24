@@ -89,8 +89,28 @@ function nextTriggerStamp(openTime = "07:00") {
   return todayStamp > nowBJ ? todayStamp : `${bjDateStr(1)}T${hhmm}`;
 }
 
+function formatCourtLabel(court) {
+  if (!court || typeof court !== "object") return "翔安校区健身房";
+  const mode = court.badminton_mode || (String(court.category_id || "") === "3" ? "time" : "");
+  const place = mode === "time" ? "任意场地" : court.name || "";
+  return [court.project_name, court.stadium_name, place].filter(Boolean).join(" · ") || "翔安校区健身房";
+}
+
+function courtScopeKey(court) {
+  if (!court || typeof court !== "object" || !court.stadium_id || !court.venue_id) return "";
+  const mode = court.badminton_mode || (String(court.category_id || "") === "3" ? "time" : "");
+  const area = mode === "time" ? "" : String(court.area_id || "");
+  return [court.category_id || "", court.stadium_id, court.venue_id, area, mode].map(String).join("|");
+}
+
+function formatTimelineSlots(slots, courtMode) {
+  if (courtMode) return "全部时段";
+  if (!slots.length) return "沿用大厅";
+  return slots.length > 2 ? `${slots.slice(0, 2).join(" / ")} +${slots.length - 2}` : slots.join(" / ");
+}
+
 /* ---------- PAGE 2: PLAN (Exact 2-Column Locked-Frame Timeline) ---------- */
-function Plan({ s, run, busy }) {
+function Plan({ s, run, busy, go }) {
   const p = s.plan || {};
   const [v, set, reset, dirty] = useDraft({
     ...Object.fromEntries(["once", "open_time", "offset", "preflight", "exceptions"].map((k) => [k, p[k] ?? ""])),
@@ -100,35 +120,61 @@ function Plan({ s, run, busy }) {
     weekly_priority: p.weekly_priority || Object.values(p.weekly_rules || {}).find((r) => r?.priority)?.priority || "latest",
   });
   const court = s.court?.badminton_mode === "court";
+  const currentCourtLabel = formatCourtLabel(s.court);
+  const savedCourtLabel = p.court ? formatCourtLabel(p.court) : "";
+  const courtMismatch = Boolean(
+    p.court_mismatch ??
+      (p.court && s.court && courtScopeKey(p.court) && courtScopeKey(s.court) && courtScopeKey(p.court) !== courtScopeKey(s.court)),
+  );
   const days = selectedDays(v.weekdays);
+  const liveSlots = [...new Set((s.slots || []).filter((x) => x.paid !== true).map((x) => x.time))].sort();
+  const liveSet = new Set(liveSlots);
+  const hasLiveSlots = liveSlots.length > 0;
+  const staleWeeklySlots =
+    !court && hasLiveSlots
+      ? [...new Set(days.flatMap((day) => (v.weekly_rules[day - 1]?.times || []).filter((t) => !liveSet.has(t))))].sort()
+      : [];
+  const special = Object.entries(p.day_rules || {}).filter(([day]) => day.includes("-"));
+  const staleSpecialDays =
+    !court && hasLiveSlots
+      ? special
+          .filter(([, rule]) => !rule?.rest && (rule?.times || []).some((t) => !liveSet.has(t)))
+          .map(([day]) => day)
+      : [];
   const missing = days.filter((day) => !court && !v.weekly_rules[day - 1]?.times?.length);
   const issue =
     v.mode !== "weekly"
       ? ""
       : !days.length
         ? "请选择至少一个入场星期"
-        : missing.length
-          ? `请为${missing.map((d) => "周" + weekNames[d - 1]).join("、")}选择时段`
-          : "";
+        : staleWeeklySlots.length
+          ? `已选时段包含不属于「${currentCourtLabel}」的旧时段：${staleWeeklySlots.join("、")}，请先移除并重选`
+          : staleSpecialDays.length
+            ? `特殊日期（${staleSpecialDays.join("、")}）包含不属于当前场馆的旧时段，请先编辑或删除`
+            : missing.length
+              ? `请为${missing.map((d) => "周" + weekNames[d - 1]).join("、")}选择时段`
+              : "";
 
   const [focus, choose] = useState(days[0] || 1);
   const active = focus;
   const current = v.weekly_rules[active - 1] || {};
   const times = current.times || [];
-  const allSlots = [
-    ...new Set([
-      ...(s.slots || []).filter((x) => x.paid !== true).map((x) => x.time),
-      ...(s.times || []),
-      ...Object.values(v.weekly_rules || {}).flatMap((r) => r?.times || []),
-    ]),
-  ].sort();
+  const activeStaleTimes = !court && hasLiveSlots ? times.filter((t) => !liveSet.has(t)) : [];
+  const allSlots = hasLiveSlots
+    ? liveSlots
+    : [
+        ...new Set([
+          ...(s.times || []),
+          ...Object.values(v.weekly_rules || {}).flatMap((r) => r?.times || []),
+        ]),
+      ].sort();
 
   const [newExDate, setNewExDate] = useState(() => bjDateStr(2));
   const [newExMode, setNewExMode] = useState("rest");
   const exceptions = parseExceptions(v.exceptions);
-  const special = Object.entries(p.day_rules || {}).filter(([day]) => day.includes("-"));
   const [custom, editCustom] = useState(null);
   const [customTimes, setCustomTimes] = useState([]);
+  const staleCustomTimes = !court && hasLiveSlots ? customTimes.filter((t) => !liveSet.has(t)) : [];
   function openRule(day) {
     editCustom(day);
     setCustomTimes(p.day_rules?.[day]?.times || []);
@@ -147,9 +193,20 @@ function Plan({ s, run, busy }) {
     set("weekly_rules", { ...v.weekly_rules, [active - 1]: { times: nextTimes } });
   }
 
-  function applyToAllDays() {
+  function removeStaleSlots() {
+    if (!hasLiveSlots) return;
     const next = { ...v.weekly_rules };
-    for (const d of days) next[d - 1] = { times: [...times] };
+    for (const d of days) {
+      const existing = next[d - 1]?.times || [];
+      next[d - 1] = { times: existing.filter((t) => liveSet.has(t)) };
+    }
+    set("weekly_rules", next);
+  }
+
+  function applyToAllDays() {
+    const validTimes = hasLiveSlots ? times.filter((t) => liveSet.has(t)) : [...times];
+    const next = { ...v.weekly_rules };
+    for (const d of days) next[d - 1] = { times: [...validTimes] };
     set("weekly_rules", next);
   }
 
@@ -164,8 +221,9 @@ function Plan({ s, run, busy }) {
     set("exceptions", serializeExceptions(exceptions.filter((e) => e.date !== date)));
   }
 
-  const commit = async (action) => {
+  const commit = async (action, { bindCourt = true } = {}) => {
     const { weekly_rules, weekly_priority, ...values } = v;
+    if (bindCourt) values.bind_court = true;
     if (values.mode === "weekly") {
       if (issue) return;
       values.weekly_priority = weekly_priority;
@@ -238,12 +296,34 @@ function Plan({ s, run, busy }) {
               className="v-switch"
               checked={!!p.enabled}
               disabled={busy || (!p.enabled && (locked || !!issue || onceExpired))}
-              onChange={(e) => (e.target.checked ? commit("plan_enable") : run("plan_disable"))}
+              onChange={(e) => (e.target.checked ? commit("plan_enable", { bindCourt: false }) : run("plan_disable"))}
             />
           </label>
         </div>
 
         <div className="plan-body no-scrollbar">
+          {/* Target Venue Bar */}
+          <div className="v-recess plan-court-bar">
+            <div className="plan-court-info">
+              <span className="plan-court-tag">目标场馆</span>
+              <span className="plan-court-name">{currentCourtLabel}</span>
+              <span className="sub-hint">执行时沿用大厅当前场馆</span>
+            </div>
+            {typeof go === "function" && (
+              <div className="plan-court-actions">
+                <button type="button" className="slot-copy-all" onClick={() => go("home")}>切换场馆</button>
+                <button type="button" className="inline-link" onClick={() => go("queue")}>多运动分别定计划 →</button>
+              </div>
+            )}
+          </div>
+          {courtMismatch && (
+            <div className="plan-warn-banner" role="alert">
+              <span>
+                当前已保存计划针对「{savedCourtLabel}」，与大厅当前场馆「{currentCourtLabel}」不一致；不重新保存前，到点将自动跳过。
+              </span>
+            </div>
+          )}
+
           {/* Row 1: Timing parameters */}
           <div className="plan-row-3">
             <label className="mini-field">
@@ -328,27 +408,57 @@ function Plan({ s, run, busy }) {
                 {court ? (
                   <p className="sub-hint">当前为羽毛球指定场地模式，自动覆盖全部可约时段。</p>
                 ) : allSlots.length ? (
-                  <div className="slot-pills">
-                    {allSlots.map((t) => {
-                      const on = times.includes(t);
-                      return (
+                  <>
+                    {!hasLiveSlots && (
+                      <p className="sub-hint">
+                        尚未加载当前场馆场次，请先
+                        <button type="button" className="inline-link" onClick={() => run("refresh")}>刷新场次</button>
+                        核对时段是否匹配。
+                      </p>
+                    )}
+                    {staleWeeklySlots.length > 0 && (
+                      <div className="plan-warn-banner" role="alert">
+                        <span>
+                          检测到旧场馆残留时段（不属于「{currentCourtLabel}」）：{staleWeeklySlots.map((t) => t.replace("-", " - ")).join("、")}
+                        </span>
+                        <button type="button" className="ex-add-btn" onClick={removeStaleSlots}>
+                          一键移除失效时段
+                        </button>
+                      </div>
+                    )}
+                    <div className="slot-pills">
+                      {allSlots.map((t) => {
+                        const on = times.includes(t);
+                        return (
+                          <button
+                            key={t}
+                            type="button"
+                            className={"slot-pill" + (on ? " on" : "")}
+                            aria-pressed={on}
+                            onClick={() => toggleSlot(t)}
+                          >
+                            {t.replace("-", " - ")}
+                          </button>
+                        );
+                      })}
+                      {activeStaleTimes.map((t) => (
                         <button
-                          key={t}
+                          key={`stale-${t}`}
                           type="button"
-                          className={"slot-pill" + (on ? " on" : "")}
-                          aria-pressed={on}
+                          className="slot-pill stale"
+                          title="不属于当前场馆，点击移除"
                           onClick={() => toggleSlot(t)}
                         >
-                          {t.replace("-", " - ")}
+                          {t.replace("-", " - ")} ×（失效）
                         </button>
-                      );
-                    })}
-                    {days.length > 1 && times.length > 0 && (
-                      <button type="button" className="slot-copy-all" onClick={applyToAllDays}>
-                        同步至其余 {days.length - 1} 天
-                      </button>
-                    )}
-                  </div>
+                      ))}
+                      {days.length > 1 && times.some((t) => !hasLiveSlots || liveSet.has(t)) && (
+                        <button type="button" className="slot-copy-all" onClick={applyToAllDays}>
+                          同步至其余 {days.length - 1} 天
+                        </button>
+                      )}
+                    </div>
+                  </>
                 ) : (
                   <div className="sub-hint">
                     暂无场次列表，请先
@@ -391,11 +501,15 @@ function Plan({ s, run, busy }) {
                   {custom && custom === newExDate && !conflicts(custom) && (
                     <div className="slot-pills">
                       <span>{custom} · {court ? "全部时段" : "沿用全周优先级"}</span>
-                      {!court && [...new Set([...allSlots, ...customTimes])].sort().map(t => (
+                      {!court && (hasLiveSlots ? liveSlots : [...new Set([...allSlots, ...customTimes])].sort()).map(t => (
                         <button type="button" key={t} className={"slot-pill" + (customTimes.includes(t) ? " on" : "")} aria-pressed={customTimes.includes(t)}
                           onClick={() => setCustomTimes(old => old.includes(t) ? old.filter(x => x !== t) : [...old, t].sort())}>{t}</button>
                       ))}
-                      <button type="button" className="inline-link" disabled={locked || (!court && !customTimes.length)} onClick={async () => {
+                      {staleCustomTimes.map(t => (
+                        <button type="button" key={`stale-custom-${t}`} className="slot-pill stale" title="不属于当前场馆，点击移除"
+                          onClick={() => setCustomTimes(old => old.filter(x => x !== t))}>{t} ×（失效）</button>
+                      ))}
+                      <button type="button" className="inline-link" disabled={locked || staleCustomTimes.length > 0 || (!court && !customTimes.length)} onClick={async () => {
                         if (await run("day_rule", { values: { rule_day: custom, rule_times: court ? "" : customTimes.join(","), rule_priority: v.weekly_priority, rule_rest: false } })) editCustom(null);
                       }}>立即保存该日安排</button>
                       <button type="button" className="inline-link" onClick={() => editCustom(null)}>取消</button>
@@ -416,8 +530,8 @@ function Plan({ s, run, busy }) {
         </div>
 
         <div className="plan-foot">
-          <span className="plan-venue-note">
-            执行时沿用当前场馆：{s.court?.stadium_name || "翔安校区健身房"}
+          <span className="plan-venue-note" title={currentCourtLabel}>
+            执行时沿用当前场馆：{currentCourtLabel}
             {p.status ? ` · ${p.status}` : ""}
           </span>
           <div className="plan-foot-btns">
@@ -446,31 +560,42 @@ function Plan({ s, run, busy }) {
           <span className="live-tag">LIVE PREVIEW</span>
         </div>
         <div className="timeline-list no-scrollbar">
-          {todayRow && (todayRow.expired || todayRow.ex) && (
+          {todayRow && (todayRow.expired || todayRow.ex?.mode === "rest") && (
             <p className="sub-hint" style={{ margin: "0 0 6px" }}>
               {todayRow.expired
                 ? `今日触发 ${todayRow.opText}（对应 ${todayRow.ds.slice(5)}）已过，当前从下次触发起预览`
                 : `今日触发 ${todayRow.opText}（对应 ${todayRow.ds.slice(5)}）例外休息`}
             </p>
           )}
-          {timeline.map((row) => (
-            <div key={row.ds} className={"v-recess tl-item" + (row.active ? " active" : "")}>
-              <div className="tl-top">
-                <span className="tl-date">{row.ds} · 周{weekNames[row.wd - 1]}</span>
-                <span className={"tl-pill" + (row.active ? " ok" : row.ex ? " rest" : "")}>
-                  {row.active ? (dirty || !p.enabled ? "预览" : "待执行") : row.expired ? "已过触发时间" : row.ex ? "例外休息" : "无安排"}
-                </span>
-              </div>
-              {(row.active || row.expired) && (
-                <div className="tl-sub">
-                  <span>触发 <b className="tl-trigger">{row.opText}</b>{row.expired ? "（已过）" : ""}</span>
-                  <span className="tl-slots">
-                    {court ? "全部时段" : row.slots.slice(0, 2).map((t) => t.slice(0, 5)).join(" / ") || "沿用大厅"}
+          {timeline.map((row) => {
+            const rowStale = row.active && !court && hasLiveSlots && row.slots.some((t) => !liveSet.has(t));
+            return (
+              <div key={row.ds} className={"v-recess tl-item" + (row.active ? " active" : "")}>
+                <div className="tl-top">
+                  <span className="tl-date">{row.ds} · 周{weekNames[row.wd - 1]}</span>
+                  <span className={"tl-pill" + (rowStale ? " rest" : row.active ? " ok" : row.ex?.mode === "rest" ? " rest" : "")}>
+                    {rowStale
+                      ? "时段不匹配"
+                      : row.active
+                        ? (dirty || !p.enabled ? "预览" : "待执行")
+                        : row.expired
+                          ? "已过触发时间"
+                          : row.ex?.mode === "rest"
+                            ? "例外休息"
+                            : "无安排"}
                   </span>
                 </div>
-              )}
-            </div>
-          ))}
+                {(row.active || row.expired) && (
+                  <div className="tl-sub">
+                    <span className="tl-trigger">触发 {row.opText}{row.expired ? "（已过）" : ""}</span>
+                    <span className="tl-slots" title={court ? "全部时段" : row.slots.join("、") || "沿用大厅"}>
+                      {formatTimelineSlots(row.slots, court)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>
@@ -1483,7 +1608,7 @@ function Settings({ s, run, send, busy, browserMode }) {
   );
 }
 
-export default function Pages({ page, s = {}, send, browserMode }) {
+export default function Pages({ page, s = {}, send, browserMode, go }) {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const toastTimer = useRef(null);
@@ -1515,7 +1640,7 @@ export default function Pages({ page, s = {}, send, browserMode }) {
     }
   }
 
-  const props = { s, run, send, busy: pending, browserMode };
+  const props = { s, run, send, busy: pending, browserMode, go };
   return (
     <div className="p-pages">
       {page === "plan" ? (

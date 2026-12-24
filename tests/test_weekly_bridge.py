@@ -136,3 +136,53 @@ class WeeklyBridgeTests(unittest.TestCase):
                 self.assertEqual(self.f.plan.weekly_rules, {})
         self.f.app.persist.assert_not_called()
         self.f.preview.insert.assert_not_called()
+
+    def test_plan_binds_court_and_rejects_foreign_venue_slots(self):
+        gym = dict(category_id="8", stadium_id="16", venue_id="14", area_id="67",
+                   stadium_name="翔安校区健身房", project_name="健身房", name="爱秋体育馆健身房")
+        tennis = dict(category_id="9", stadium_id="25", venue_id="33", area_id="205",
+                      stadium_name="翔安校区一期网球场", project_name="网球", name="5号场")
+        self.bridge.app.client = SimpleNamespace(court=gym)
+        self.bridge.app.slots = [SimpleNamespace(time="18:00-19:30", price=0),
+                                 SimpleNamespace(time="19:30-21:00", price=0)]
+        # Pre-existing exception 12:00-13:00 from setUp is also rejected for gym.
+        with self.assertRaisesRegex(ValueError, "12:00-13:00"):
+            self.dispatch("plan_save", weekdays="1", weekly_priority="latest", weekly_rules={"0": {"times": ["18:00-19:30"]}})
+        self.f.plan.exceptions.clear()
+        self.dispatch("plan_save", weekdays="1", weekly_priority="latest", weekly_rules={"0": {"times": ["18:00-19:30"]}})
+        self.assertEqual(self.f.plan.court["stadium_id"], "16")
+        self.assertEqual(self.f.plan.court["area_id"], "67")
+
+        # Switching to tennis with 1-hour slots rejects stale 1.5-hour gym rules.
+        self.bridge.app.client.court = tennis
+        self.bridge.app.slots = [SimpleNamespace(time="18:00-19:00", price=0),
+                                 SimpleNamespace(time="19:00-20:00", price=0),
+                                 SimpleNamespace(time="20:00-21:00", price=0)]
+        with self.assertRaisesRegex(ValueError, "18:00-19:30"):
+            self.dispatch("plan_enable", weekdays="1", weekly_priority="latest", weekly_rules={"0": {"times": ["18:00-19:30"]}})
+        self.assertFalse(self.f.plan.enabled)
+        self.assertEqual(self.f.plan.court["stadium_id"], "16")
+
+        # Re-enabling without new rules on a mismatched court is also blocked.
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            self.dispatch("plan_enable")
+        self.assertFalse(self.f.plan.enabled)
+
+        # Day rules also reject slots that do not belong to the active venue.
+        for name, value in dict(rule_day="2030-01-07", rule_times="", rule_priority="latest", rule_rest=False).items():
+            setattr(self.f, name, Var(value))
+        with self.assertRaisesRegex(ValueError, "19:30-21:00"):
+            self.dispatch("day_rule", rule_day="2030-01-08", rule_times="19:30-21:00",
+                          rule_priority="latest", rule_rest=False)
+
+        # Valid tennis slots save and rebind the plan to tennis.
+        self.f.plan.exceptions.clear()
+        self.dispatch("plan_enable", weekdays="1", weekly_priority="latest", weekly_rules={"0": {"times": ["19:00-20:00"]}})
+        self.assertTrue(self.f.plan.enabled)
+        self.assertEqual(self.f.plan.court["stadium_id"], "25")
+        self.assertEqual(self.f.plan.court["area_id"], "205")
+
+        # Once mode supports explicitly rebinding to the current court on save.
+        self.bridge.app.client.court = gym
+        self.dispatch("plan_save", mode="once", once="2099-01-01T07:00", bind_court=True)
+        self.assertEqual(self.f.plan.court["stadium_id"], "16")

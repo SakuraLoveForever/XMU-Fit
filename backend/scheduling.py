@@ -3,6 +3,61 @@ from datetime import datetime, timedelta
 from policies import BEIJING, now
 
 
+PLAN_COURT_FIELDS = (
+    "category_id",
+    "stadium_id",
+    "venue_id",
+    "area_id",
+    "stadium_name",
+    "project_name",
+    "name",
+    "campus",
+    "badminton_mode",
+)
+
+
+def plan_court_info(court):
+    if not isinstance(court, dict):
+        return None
+    if not court.get("stadium_id") or not court.get("venue_id"):
+        return None
+    info = {}
+    for key in PLAN_COURT_FIELDS:
+        value = court.get(key)
+        if value is not None and value != "":
+            info[key] = str(value)
+    return info or None
+
+
+def court_key(court):
+    info = plan_court_info(court)
+    if not info:
+        return None
+    mode = info.get("badminton_mode", "")
+    if not mode and info.get("category_id") == "3":
+        mode = "time"
+    area = "" if mode == "time" else info.get("area_id", "")
+    return (
+        info.get("category_id", ""),
+        info.get("stadium_id", ""),
+        info.get("venue_id", ""),
+        area,
+        mode,
+    )
+
+
+def format_court(court):
+    info = plan_court_info(court)
+    if not info:
+        return ""
+    mode = info.get("badminton_mode", "")
+    if not mode and info.get("category_id") == "3":
+        mode = "time"
+    place = "任意场地" if mode == "time" else info.get("name", "")
+    parts = [info.get("project_name", ""), info.get("stadium_name", ""), place]
+    return " · ".join(part for part in parts if part)
+
+
 class Plan:
     def __init__(self, data=None):
         data = dict(data or {})
@@ -19,6 +74,7 @@ class Plan:
         self.weekly_priority = data.get("weekly_priority")
         self.weekly_rules = dict(data.get("weekly_rules", {}))
         self.authorized_at=data.get('authorized_at')
+        self.court = plan_court_info(data.get("court"))
 
     def rules_for(self, entry):
         from datetime import date

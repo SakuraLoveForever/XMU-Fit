@@ -272,6 +272,7 @@ const state = {
     offset: "1",
     preflight: "1",
     exceptions: `${isoDay(4)}=0`,
+    court: { ...PRESETS[0].court },
     status: `周计划已启用 · 下次 ${tomorrow} 06:59`,
     weekly_rules: {
       "0": { times: ["18:00-19:30", "19:30-21:00"], priority: "latest" },
@@ -617,7 +618,14 @@ export async function demoCall(action, extra = {}) {
     case "plan_save":
     case "plan_enable":
     case "plan_disable":
-      if (extra.values) Object.assign(state.plan, extra.values);
+      if (extra.values) {
+        const { bind_court, ...rest } = extra.values;
+        Object.assign(state.plan, rest);
+        if (bind_court || rest.weekly_rules) {
+          const activePreset = PRESETS.find((p) => p.id === state.presetId) || PRESETS[0];
+          state.plan.court = { ...activePreset.court };
+        }
+      }
       if (action === "plan_enable") state.plan.enabled = true;
       if (action === "plan_disable") state.plan.enabled = false;
       state.plan.status = state.plan.enabled ? `周计划已启用 · 下次 ${tomorrow} 06:59` : "预约计划已关闭";

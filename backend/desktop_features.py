@@ -474,7 +474,7 @@ class DesktopFeatures:
                 exceptions[day]=value=="1"
         exceptions={**{key:value for key,value in self.plan.exceptions.items() if isinstance(value,dict)},**exceptions}
         return Plan(dict(enabled=True,mode=self.mode.get(),once=self.once.get(),weekdays=weekdays,open_time=self.open_time.get(),entry_offset=offset,preflight_minutes=preflight,exceptions=exceptions,weekly_rules=self.plan.weekly_rules,
-                         weekly_priority=self.plan.weekly_priority))
+                         weekly_priority=self.plan.weekly_priority,court=self.plan.court))
 
     def save_day_rule(self):
         from datetime import datetime
@@ -912,7 +912,25 @@ class DesktopFeatures:
                 app._refresh_active_target_days()
             progress=app.monitor_progress(generation,client,app.cancel_event)
             app.work(lambda:self.validate_client(client,progress=progress),validated)
-        if self.plan.enabled and not app.monitoring and not app.busy and not app.submitting and app.client:
+        tasks = getattr(app, "booking_queue", None)
+        if self.plan.enabled and not (tasks and tasks.occupied) and not app.monitoring and not app.busy and not app.submitting and app.client:
+            from scheduling import court_key, format_court
+            current_court = getattr(app.client, "court", None)
+            court_mismatch = bool(self.plan.court and current_court and court_key(self.plan.court) != court_key(current_court))
+            if court_mismatch:
+                mismatch_text = f"目标场馆不一致：计划为「{format_court(self.plan.court)}」，当前为「{format_court(current_court)}」"
+                due = self.plan.due(completed=self.completed_plans)
+                if due:
+                    key, entry = due
+                    self.completed_plans.add(key)
+                    self.persist_plan_completion()
+                    self.plan_status.set(f"{mismatch_text}，已跳过本轮计划")
+                    self.event('missed_plan', f"{mismatch_text}，已跳过本轮计划", day=entry)
+                else:
+                    self.plan_status.set(f"{mismatch_text}，请切回对应场馆或重新保存计划")
+                self.sync_runtime()
+                self.timer=app.after(1000,self.tick)
+                return
             upcoming=self.plan.next(completed=self.completed_plans)
             if upcoming and upcoming[0].isoformat() not in self.preflight_done and now() >= upcoming[0]-timedelta(minutes=self.plan.preflight_minutes):
                 key=upcoming[0].isoformat()
