@@ -476,7 +476,7 @@ class QueueEngine:
             self.message = "队列已完成"
         return deepcopy(task)
 
-    def finish(self, status, message, now=None, receipt=None):
+    def finish(self, status, message, now=None, receipt=None, fast_retry=False):
         if status not in ("success", "retry", "failed", "unknown"):
             raise ValueError("任务结果格式错误")
         data = self._sync()
@@ -494,8 +494,8 @@ class QueueEngine:
             results[task["date"]][task["id"]]["failed_at"] = (now or self._started).isoformat()
             self._failure_clocks[self.owner, task['id'], task['date']] = (now or self._started, time.monotonic())
         if status == "retry":
-            interval = timedelta(seconds=self.app.poll_seconds)
-            self._next[task["id"], task["date"]] = (now or self._started) + interval
+            delay = min(0.25, self.app.poll_seconds) if fast_retry else self.app.poll_seconds
+            self._next[task["id"], task["date"]] = (now or self._started) + timedelta(seconds=delay)
         else:
             self._next.pop((task["id"], task["date"]), None)
         self._store(dict(data, results=results))

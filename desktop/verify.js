@@ -111,13 +111,9 @@ function measure(name) {
   };
 }
 async function verifyLogs(state, update, setFollow, setLogKind) {
-  const realtime = [...document.querySelectorAll('.logs button')].find(button => button.textContent === '返回实时');
-  if (!realtime) throw Error('default booking timeline');
-  realtime.click();
-  await delay(80);
   const toggle = document.querySelector(".log-follow input");
   const output = document.querySelector(".logs .log-rows");
-  if (!toggle?.checked || !output) throw Error("log follow default");
+  if (!toggle?.checked || toggle.disabled || !output) throw Error("log follow default");
   const checks = [];
   const viewport = [];
   function fits(stage, kind) {

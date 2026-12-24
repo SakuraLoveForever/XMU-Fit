@@ -70,6 +70,25 @@ function bjDateStr(offsetDays = 0) {
   return d.toISOString().slice(0, 10);
 }
 
+function padTime(value, fallback = "07:00") {
+  const match = /^(\d{1,2}):(\d{1,2})$/.exec(String(value || "").trim());
+  if (!match) return fallback;
+  return `${match[1].padStart(2, "0")}:${match[2].padStart(2, "0")}`;
+}
+
+function normalizeStamp(value) {
+  const raw = String(value || "").trim().replace(" ", "T");
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{1,2}:\d{1,2})/.exec(raw);
+  return match ? `${match[1]}T${padTime(match[2])}` : raw.slice(0, 16);
+}
+
+function nextTriggerStamp(openTime = "07:00") {
+  const hhmm = padTime(openTime);
+  const nowBJ = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16);
+  const todayStamp = `${bjDateStr(0)}T${hhmm}`;
+  return todayStamp > nowBJ ? todayStamp : `${bjDateStr(1)}T${hhmm}`;
+}
+
 /* ---------- PAGE 2: PLAN (Exact 2-Column Locked-Frame Timeline) ---------- */
 function Plan({ s, run, busy }) {
   const p = s.plan || {};
@@ -161,15 +180,18 @@ function Plan({ s, run, busy }) {
 
   // Live 7-Day visual timeline computed directly from draft
   const advanceNum = Number(v.offset || 0);
-  const openTime = v.open_time || "07:00";
+  const openTime = padTime(v.open_time, "07:00");
   const nowBJ = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16);
-  const timeline = Array.from({ length: 7 }, (_, i) => {
+  const onceStamp = normalizeStamp(v.once);
+  const onceExpired = v.mode === "once" && !!onceStamp && onceStamp < nowBJ;
+  const onceHint = v.mode === "once" && onceExpired ? `所选一次定时（${onceStamp.replace("T", " ").slice(5)}）已过触发时间，请改为未来时间` : "";
+  const buildRow = (i) => {
     // The backend enumerates operation days, not entry days.
     const operation = bjDateStr(i);
     const ds = bjDateStr(i + advanceNum);
     const wd = ((new Date(ds + "T12:00:00Z").getUTCDay() + 6) % 7) + 1;
     const once = v.mode === "once";
-    const stamp = once ? String(v.once || "").replace(" ", "T").slice(0, 16) : `${operation}T${openTime}`;
+    const stamp = once ? onceStamp : `${operation}T${openTime}`;
     const rule = !once && p.day_rules?.[ds];
     const ex = !once && exceptions.find(e => e.date === ds);
     const scheduled = once ? stamp.slice(0, 10) === operation
@@ -180,7 +202,11 @@ function Plan({ s, run, busy }) {
       slots: once ? ((!s.settings?.shared_times && s.day_times?.[ds]?.times) || s.times || [])
         : rule?.times || v.weekly_rules?.[wd - 1]?.times || [],
     };
-  });
+  };
+  const weeklyTodayPassed = v.mode === "weekly" && `${bjDateStr(0)}T${openTime}` < nowBJ;
+  const todayRow = weeklyTodayPassed ? buildRow(0) : null;
+  const startOffset = weeklyTodayPassed ? 1 : 0;
+  const timeline = Array.from({ length: 7 }, (_, i) => buildRow(i + startOffset));
 
   return (
     <div className="plan-grid">
@@ -193,7 +219,14 @@ function Plan({ s, run, busy }) {
           <div className="plan-head-left">
             <h2>自动预约计划 · 北京时间</h2>
             <div className="v-recess pill-seg" role="group" aria-label="计划类型">
-              <button type="button" className={v.mode === "once" ? "on" : ""} onClick={() => set("mode", "once")}>一次定时</button>
+              <button
+                type="button"
+                className={v.mode === "once" ? "on" : ""}
+                onClick={() => {
+                  set("mode", "once");
+                  if (!onceStamp || onceStamp < nowBJ) set("once", nextTriggerStamp(openTime));
+                }}
+              >一次定时</button>
               <button type="button" className={v.mode === "weekly" ? "on" : ""} onClick={() => set("mode", "weekly")}>每周重复</button>
             </div>
           </div>
@@ -204,7 +237,7 @@ function Plan({ s, run, busy }) {
               role="switch"
               className="v-switch"
               checked={!!p.enabled}
-              disabled={busy || (!p.enabled && (locked || !!issue))}
+              disabled={busy || (!p.enabled && (locked || !!issue || onceExpired))}
               onChange={(e) => (e.target.checked ? commit("plan_enable") : run("plan_disable"))}
             />
           </label>
@@ -372,6 +405,14 @@ function Plan({ s, run, busy }) {
             </>
           )}
           {issue && <p className="plan-issue" role="status">{issue}</p>}
+          {onceHint && (
+            <p className="plan-issue" role="status">
+              {onceHint}{" "}
+              <button type="button" className="inline-link" onClick={() => set("once", nextTriggerStamp(openTime))}>
+                设为下次 {openTime}
+              </button>
+            </p>
+          )}
         </div>
 
         <div className="plan-foot">
@@ -388,7 +429,7 @@ function Plan({ s, run, busy }) {
             <button type="button" className="btn-ghost" disabled={busy || !!issue} onClick={() => commit("plan_save")}>
               仅保存{dirty ? " *" : ""}
             </button>
-            <button type="button" className="v-reactor" disabled={busy || !!issue} onClick={() => commit("plan_enable")}>
+            <button type="button" className="v-reactor" disabled={busy || !!issue || onceExpired} onClick={() => commit("plan_enable")}>
               保存并启用
             </button>
           </div>
@@ -405,6 +446,13 @@ function Plan({ s, run, busy }) {
           <span className="live-tag">LIVE PREVIEW</span>
         </div>
         <div className="timeline-list no-scrollbar">
+          {todayRow && (todayRow.expired || todayRow.ex) && (
+            <p className="sub-hint" style={{ margin: "0 0 6px" }}>
+              {todayRow.expired
+                ? `今日触发 ${todayRow.opText}（对应 ${todayRow.ds.slice(5)}）已过，当前从下次触发起预览`
+                : `今日触发 ${todayRow.opText}（对应 ${todayRow.ds.slice(5)}）例外休息`}
+            </p>
+          )}
           {timeline.map((row) => (
             <div key={row.ds} className={"v-recess tl-item" + (row.active ? " active" : "")}>
               <div className="tl-top">
@@ -413,9 +461,9 @@ function Plan({ s, run, busy }) {
                   {row.active ? (dirty || !p.enabled ? "预览" : "待执行") : row.expired ? "已过触发时间" : row.ex ? "例外休息" : "无安排"}
                 </span>
               </div>
-              {row.active && (
+              {(row.active || row.expired) && (
                 <div className="tl-sub">
-                  <span>触发 <b className="tl-trigger">{row.opText}</b></span>
+                  <span>触发 <b className="tl-trigger">{row.opText}</b>{row.expired ? "（已过）" : ""}</span>
                   <span className="tl-slots">
                     {court ? "全部时段" : row.slots.slice(0, 2).map((t) => t.slice(0, 5)).join(" / ") || "沿用大厅"}
                   </span>

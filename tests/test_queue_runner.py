@@ -638,3 +638,32 @@ class QueueRunnerTests(unittest.TestCase):
         with self.assertRaises(HTTPError):
             api.warm_context(16)
         self.assertEqual(client.post.call_count, 4)
+
+    def test_badminton_scarcity_fallback_and_fast_retry_flag(self):
+        groups = self.adjacent_fixture(target_free=True)
+        # 19:00-20:00 has 3 free courts while 20:00-21:00 has only 1 free court.
+        base = groups[4].slots[0]
+        groups[4] = replace(groups[4], slots=[
+            replace(base, column_id=cid, area_name=cid + '号场', interval_id='104', price=0,
+                    status='available', selected=0)
+            for cid in ('23', '24', '25')
+        ])
+        groups[5] = replace(groups[5], slots=[
+            replace(base, column_id='23', area_name='23号场', interval_id='105', price=0, status='full', selected=1),
+            replace(base, column_id='24', area_name='24号场', interval_id='105', price=0, status='available', selected=0),
+            replace(base, column_id='25', area_name='25号场', interval_id='105', price=0, status='full', selected=1),
+        ])
+        self.task['court'] = dict(self.task['court'], user_range='[23,24,25]')
+        self.task['times'] = ['19:00-20:00', '20:00-21:00']
+        self.task['priority'] = 'latest'
+        self.task['adjacent_times'] = False
+        self.api.choose_verify.side_effect = TimeoutError('read timeout')
+        self.attempt('retry')
+        self.assertEqual(self.api.choose_verify.call_args.args[2][0]['interval_time'], '19:00-20:00')
+        self.assertTrue(self.runner.fast_retry)
+
+        # Query timeout keeps normal poll interval (fast_retry=False).
+        self.api.choose_verify.side_effect = None
+        self.api.get_intervals.side_effect = TimeoutError('read timeout')
+        self.attempt('retry')
+        self.assertFalse(self.runner.fast_retry)

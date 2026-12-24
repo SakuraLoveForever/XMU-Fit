@@ -203,5 +203,13 @@ class DesktopFlowTests(unittest.TestCase):
         self.assertTrue(self.app.monitoring)
         self.assertEqual(self.app.generation,generation)
 
+    def test_default_once_time_uses_next_future_open_time(self):
+        from unittest.mock import patch
+        self.app.features.plan = Plan({'open_time': '07:00'})
+        with patch('desktop_features.now', return_value=datetime(2026, 12, 24, 6, 30, tzinfo=BEIJING)):
+            self.assertEqual(self.app.features._default_once_time(), '2026-12-24T07:00')
+        with patch('desktop_features.now', return_value=datetime(2026, 12, 24, 12, 30, tzinfo=BEIJING)):
+            self.assertEqual(self.app.features._default_once_time(), '2026-12-25T07:00')
+
 
 if __name__=="__main__":unittest.main()

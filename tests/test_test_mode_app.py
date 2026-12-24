@@ -17,12 +17,16 @@ class TestModeAppTests(unittest.TestCase):
         a = self.app
         self.assertFalse(a.test_mode)
         self.assertEqual(a.test_minutes, 1)
+        a.set_test_mode(True, 0)
+        self.assertTrue(a.test_mode)
+        self.assertEqual(a.test_minutes, 0)
+        self.assertEqual(gui.save.call_args.args[1]['test_minutes'], 0)
         a.set_test_mode(True, 4)
         self.assertTrue(a.test_mode)
         self.assertEqual(a.test_minutes, 4)
         self.assertEqual(gui.save.call_args.args[1]['test_minutes'], 4)
         self.assertNotIn('test_mode', gui.save.call_args.args[1])
-        for value in (0, 1441, True, 1.5, '3', None):
+        for value in (-1, 1441, True, 1.5, '3', None):
             with self.assertRaises(gui.SafeError):
                 a.set_test_mode(False, value)
             self.assertTrue(a.test_mode)

@@ -381,7 +381,7 @@ class XdtyApi:
         return _read_json(self.client.post(
             "public/index.php/index/stadium/chooseVerify",
             data=data,
-            timeout=(3, 10),
+            timeout=(3, 15),
         ))
 
     def get_venue_config(self, stadium_id: int, venue_id: int, category_id: int = 8, *, timeout=(3, 6)) -> Dict[str, Any]:

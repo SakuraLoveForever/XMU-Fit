@@ -42,6 +42,14 @@ class TestModeTests(unittest.TestCase):
         self.assertEqual(self.engine.snapshot("owner")["pending"], 2)
         self.assertEqual(self.engine.snapshot("other")["pending"], 0)
 
+    def test_zero_minutes_cancels_immediately_after_identification(self):
+        self.engine.register(self.client, self.slot, 0)
+        self.assertTrue(self.engine.next_action('owner'))
+        state = self.engine.process_due(self.client)
+        self.assertEqual((state['pending'], state['completed']), (0, 1))
+        self.api.client.post.assert_called_once()
+        self.assertEqual(self.api.client.post.call_args.kwargs['data']['order_id'], '12')
+
     def test_waits_full_delay_and_cancels_exact_order_once(self):
         self.engine.register(self.client,self.slot,3)
         self.engine.process_due(self.client)
@@ -139,8 +147,10 @@ class TestModeTests(unittest.TestCase):
         self.api.client.post.assert_not_called()
 
     def test_input_validation_and_unconfirmed_success(self):
-        for v in (True,0,1.5,'nan',1441,None):
+        for v in (True,-1,1.5,'nan',1441,None):
             with self.assertRaises(ValueError):parse_test_minutes(v)
+        self.assertEqual(parse_test_minutes(0),0)
+        self.assertEqual(parse_test_minutes('0'),0)
         self.assertEqual(parse_test_minutes('3'),3)
         with self.assertRaises(ValueError):self.engine.register(self.client,replace(self.slot,_confirmed=False))
         self.engine.register(self.client,replace(self.slot,confirmed_id=''))

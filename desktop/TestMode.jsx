@@ -2,11 +2,11 @@ import React, { useEffect, useState } from "react";
 import { FlaskConical } from "lucide-react";
 
 export default function TestMode({ s, send, busy }) {
-  const minutes = s.test_minutes || 1;
+  const minutes = s.test_minutes ?? 1;
   const [value, setValue] = useState(String(minutes));
   useEffect(() => setValue(String(minutes)), [minutes]);
   const disabled = busy || s.monitoring || s.submitting || s.busy || s.draining || s.login_pending;
-  const valid = /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 1440;
+  const valid = /^\d+$/.test(value) && Number(value) >= 0 && Number(value) <= 1440;
   const save = (enabled) => send("test_mode_set", { enabled, minutes: Number(value) });
   return (
     <section
@@ -25,7 +25,7 @@ export default function TestMode({ s, send, busy }) {
         id="test-mode-minutes"
         className="v-recess test-min-input"
         type="number"
-        min="1"
+        min="0"
         max="1440"
         step="1"
         inputMode="numeric"

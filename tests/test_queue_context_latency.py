@@ -266,7 +266,7 @@ class ContextLatencyTests(unittest.TestCase):
             self.assertTrue(image.startswith(b'\x89PNG'))
             # Skipped redundant getStadiumDetails first; recovered once chooseVerify returned 参数错误.
             self.assertEqual([name for name, _ in calls], ['chooseVerify', 'getStadiumDetails', 'chooseVerify', 'captcha'])
-            self.assertEqual(calls[0][1], (3, 10))
+            self.assertEqual(calls[0][1], (3, 15))
             self.assertEqual(calls[1][1], (3, 6))
             self.assertEqual(calls[3][1], (3, 8))
 

@@ -71,6 +71,11 @@ def verify():
                     page.wait_for_function("() => document.querySelector('.test-mode-notice').textContent.includes('5 分钟')")
                     assert writes[-1]["minutes"]==5
                     minutes.fill("0")
+                    minutes.press("Enter")
+                    page.wait_for_function("() => document.querySelector('.test-mode-notice').textContent.includes('立即取消')")
+                    assert writes[-1]["minutes"]==0
+                    assert "立即尝试取消" in notice.get_attribute("title")
+                    minutes.fill("-1")
                     assert toggle.is_disabled()
                     minutes.fill("5")
                     page.get_by_role("button",name="运行日志",exact=True).click()

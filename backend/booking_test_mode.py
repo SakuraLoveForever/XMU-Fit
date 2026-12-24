@@ -19,13 +19,13 @@ from diagnostics import logger
 
 def parse_test_minutes(value):
     if isinstance(value, bool):
-        raise ValueError('测试取消时间须为 1–1440 分钟的整数')
+        raise ValueError('测试取消时间须为 0–1440 分钟的整数')
     try:
         number = float(value)
     except (TypeError, ValueError):
         number = float('nan')
-    if not math.isfinite(number) or not number.is_integer() or not 1 <= number <= 1440:
-        raise ValueError('测试取消时间须为 1–1440 分钟的整数')
+    if not math.isfinite(number) or not number.is_integer() or not 0 <= number <= 1440:
+        raise ValueError('测试取消时间须为 0–1440 分钟的整数')
     return int(number)
 
 

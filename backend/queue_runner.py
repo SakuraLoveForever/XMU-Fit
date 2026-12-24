@@ -114,6 +114,7 @@ class QueueRunner:
         self._first_queries = {}
         self._evidence = {}
         self.receipt = None
+        self.fast_retry = False
 
     @property
     def busy(self):
@@ -127,6 +128,7 @@ class QueueRunner:
         if self.busy:
             raise RuntimeError("正在执行其他预约任务")
         self.receipt = None
+        self.fast_retry = False
         app = self.app
         owner = app.client
         test_minutes = app.test_minutes if app.test_mode else None
@@ -251,7 +253,23 @@ class QueueRunner:
 
             def choose(rows, excluded, locks):
                 candidates = [s for s in rows if s.key not in excluded]
-                primary = policy.choose(candidates, day, times - locks.keys(), task['priority'], use_order=False)
+                allowed_targets = times - locks.keys()
+                primary = policy.choose(candidates, day, allowed_targets, task['priority'], use_order=False)
+                if mode == 'time' and primary is not None and len(allowed_targets) > 1:
+                    pool = [s for s in (getattr(client, '_candidate_slots', ()) or rows) if s.key not in excluded]
+                    free_counts = {}
+                    for item in pool:
+                        if item.date == day and item.time in allowed_targets and item.remaining > 0 and policy.allows(item):
+                            free_counts[item.time] = free_counts.get(item.time, 0) + 1
+                    preferred_count = free_counts.get(primary.time, 0)
+                    if preferred_count == 1:
+                        roomier = {t for t, count in free_counts.items() if count >= 3}
+                        if roomier:
+                            better = policy.choose(candidates, day, roomier, task['priority'], use_order=False)
+                            if better is not None and better.time != primary.time:
+                                logger.info('队列时段余量择优 sport=%s preferred=%s(%s) selected=%s(%s)',
+                                            sport, primary.time, preferred_count, better.time, free_counts.get(better.time, 0))
+                                primary = better
                 nearby = adjacent_times(rows, day, times) if use_adjacent else set()
                 # An existing target booking must never trigger an extra nearby booking.
                 fallback = (policy.choose(candidates, day, nearby - locks.keys(), task['priority'], use_order=False)
@@ -366,6 +384,8 @@ class QueueRunner:
                             sport, task['date'], evidence['attempts'], evidence['queries'],
                             ','.join(f'{key}:{value}' for key, value in sorted(evidence['counts'].items())) or '无',
                             redact(evidence['last']) or '无')
+            self.fast_retry = (status == 'retry' and failure_stage in ('prepare', 'submit')
+                               and message != '本次任务已停止或到期' and '繁忙' not in message)
             logger.info('预约阶段耗时 phase=total outcome=%s sport=%s elapsed_ms=%.1f', status, sport, (time.perf_counter() - began) * 1000)
             if callable(on_validated):
                 if keep_validation and validated:

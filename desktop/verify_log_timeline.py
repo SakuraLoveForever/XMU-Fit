@@ -76,6 +76,9 @@ def verify():
                     page.on('pageerror', lambda error: errors.append(str(error)))
                     page.goto(url)
                     page.get_by_role('button', name='运行日志', exact=True).click()
+                    assert page.get_by_role('switch', name='自动跟随').is_enabled()
+                    assert page.get_by_role('switch', name='自动跟随').is_checked()
+                    page.get_by_role('button', name='今日预约时间线', exact=True).click()
                     page.get_by_text('共 423 条 · 第 1/5 页', exact=True).wait_for()
                     assert page.get_by_label('日志日期').input_value() == day
                     assert page.get_by_role('button', name='今日预约时间线', exact=True).get_attribute('aria-pressed') == 'true'

@@ -978,10 +978,10 @@ function App() {
                 go("settings", "policy");
                 requestAnimationFrame(() => document.querySelector("#test-mode-toggle:enabled, #booking-test-mode:has(#test-mode-toggle:disabled)")?.focus());
               }}
-              title={s.test_status || `新增预约成功 ${s.test_minutes} 分钟后尝试取消`}
+              title={s.test_status || (s.test_minutes === 0 ? "新增预约成功后立即尝试取消" : `新增预约成功 ${s.test_minutes} 分钟后尝试取消`)}
             >
               <FlaskConical size={11} />
-              {s.test_pending ? `测试 · ${s.test_pending} 笔待处理` : s.test_processing ? "核对测试订单" : s.test_mode ? `测试模式 · ${s.test_minutes} 分钟` : "测试异常"}
+              {s.test_pending ? `测试 · ${s.test_pending} 笔待处理` : s.test_processing ? "核对测试订单" : s.test_mode ? (s.test_minutes === 0 ? "测试模式 · 立即取消" : `测试模式 · ${s.test_minutes} 分钟`) : "测试异常"}
             </button>
           )}
         </div>

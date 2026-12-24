@@ -52,8 +52,8 @@ export default function Logs({ s, send, follow, setFollow, kind, set }) {
   const [query, setQuery] = useState("");
   const [copied, setCopied] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(-1);
-  const [history, setHistory] = useState(true);
-  const [timeline, setTimeline] = useState(true);
+  const [history, setHistory] = useState(false);
+  const [timeline, setTimeline] = useState(false);
   const [archive, setArchive] = useState(null);
   const [day, setDay] = useState(todayInBeijing);
   const [followToday, setFollowToday] = useState(true);

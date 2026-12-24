@@ -333,3 +333,15 @@ class QueueTests(unittest.TestCase):
                 self.assertIsNone(self.engine.tick(NOW + timedelta(seconds=mono - 160)))
         with patch('queue_engine.time.monotonic', return_value=225):
             self.assertIsNotNone(self.engine.tick(NOW + timedelta(seconds=65)))
+
+    def test_fast_retry_schedules_short_backoff_without_changing_normal_poll(self):
+        self.save({})
+        self.command('start')
+        with patch('queue_engine.time.monotonic', return_value=100):
+            self.engine.tick(NOW)
+            self.engine.finish('retry', '预校验超时', NOW, fast_retry=True)
+            self.assertIsNone(self.engine.tick(NOW + timedelta(seconds=0.2)))
+            self.assertIsNotNone(self.engine.tick(NOW + timedelta(seconds=0.25)))
+            self.engine.finish('retry', '无余量', NOW + timedelta(seconds=0.25), fast_retry=False)
+            self.assertIsNone(self.engine.tick(NOW + timedelta(seconds=5.2)))
+            self.assertIsNotNone(self.engine.tick(NOW + timedelta(seconds=5.25)))

@@ -97,8 +97,8 @@ class Selection:
 
 
 def parse_test_minutes(value):
-    if type(value) is not int or not 1 <= value <= 1440:
-        raise SafeError("测试取消时间请输入 1 至 1440 的整数分钟")
+    if type(value) is not int or not 0 <= value <= 1440:
+        raise SafeError("测试取消时间请输入 0 至 1440 的整数分钟")
     return value
 
 
@@ -1469,7 +1469,7 @@ class App(tk.Tk):
     def register_test_success(self, client, slot, minutes, token):
         try:
             self.test_cancellations.register(client, slot, minutes, token=token)
-            self.status.set(f"测试预约成功，将在 {minutes} 分钟后取消，请保持程序运行")
+            self.status.set("测试预约成功，将立即自动取消，请保持程序运行" if minutes == 0 else f"测试预约成功，将在 {minutes} 分钟后取消，请保持程序运行")
             return True
         except Exception:
             logger.exception("测试订单取消计划保存失败")

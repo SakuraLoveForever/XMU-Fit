@@ -410,13 +410,24 @@ class DesktopFeatures:
             app.send_notices()
         app.render()
 
+    def _default_once_time(self):
+        moment = now()
+        try:
+            hour, minute = map(int, str(self.plan.open_time or "07:00").split(":"))
+        except (ValueError, TypeError):
+            hour, minute = 7, 0
+        candidate = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if candidate <= moment:
+            candidate += timedelta(days=1)
+        return candidate.strftime("%Y-%m-%dT%H:%M")
+
     def _build_plan(self, page):
         box = ttk.Frame(page, padding=16)
         box.pack(fill="both", expand=True)
         ttk.Label(box, text="预约计划（北京时间）", style="Heading.TLabel").pack(anchor="w")
         ttk.Label(box, text="每天 07:00 开放预约，可自定义开始时间。计划按所设时间执行，电脑和程序需要保持运行。", wraplength=560).pack(anchor="w", pady=8)
         self.mode = tk.StringVar(value=self.plan.mode)
-        self.once = tk.StringVar(value=self.plan.once or (now()+timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M"))
+        self.once = tk.StringVar(value=self.plan.once or self._default_once_time())
         self.open_time = tk.StringVar(value=self.plan.open_time)
         self.weekdays = tk.StringVar(value=",".join(str(x+1) for x in self.plan.weekdays))
         self.offset = tk.StringVar(value=str(self.plan.entry_offset))

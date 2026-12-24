@@ -632,7 +632,7 @@ export async function demoCall(action, extra = {}) {
       return buildSnapshot();
     case "test_mode_save":
       if (extra.enabled !== undefined) state.test_mode = !!extra.enabled;
-      if (extra.minutes !== undefined) state.test_minutes = Number(extra.minutes) || 1;
+      if (extra.minutes !== undefined) state.test_minutes = Number.isFinite(Number(extra.minutes)) ? Math.max(0, Math.min(1440, Number(extra.minutes))) : 1;
       return buildSnapshot();
     case "update_check":
       state.settings.update = {
