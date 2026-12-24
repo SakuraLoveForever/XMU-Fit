@@ -311,7 +311,7 @@ function Plan({ s, run, busy, go }) {
             </div>
             {typeof go === "function" && (
               <div className="plan-court-actions">
-                <button type="button" className="slot-copy-all" onClick={() => go("home")}>切换场馆</button>
+                <button type="button" className="plan-court-btn" onClick={() => go("home")}>切换场馆</button>
                 <button type="button" className="inline-link" onClick={() => go("queue")}>多运动分别定计划 →</button>
               </div>
             )}

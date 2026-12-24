@@ -189,6 +189,14 @@
   font-weight: 600;
   color: #ffffff;
 }
+.plan-court-btn {
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(167, 139, 250, 0.3);
+  background: rgba(139, 92, 246, 0.15);
+  color: #d6c8ff;
+  font-size: 11px;
+}
 .plan-court-actions {
   display: flex;
   align-items: center;
