@@ -418,6 +418,22 @@ class XdtyApi:
 
         return resp.content
 
+    def get_behavior_captcha(self) -> Dict[str, Any]:
+        """获取 AJ-Captcha 行为验证挑战（点选文字或滑块拼图）。"""
+        referer = f"{self.client.base_url}/view/stadium/confirm.html"
+        resp = self.client.post("public/index.php/index/Captcha/get", data={},
+                                referer=referer, timeout=(3, 8))
+        return _read_json(resp)
+
+    def verify_behavior_captcha(self, captcha_type: str, challenge_token: str, point_json: str) -> Dict[str, Any]:
+        """提交加密后的点击/滑块位置，换取 addOrder 所需的 captchaVerification。"""
+        referer = f"{self.client.base_url}/view/stadium/confirm.html"
+        return _read_json(self.client.post(
+            "public/index.php/index/Captcha/check",
+            data={"captchaType": captcha_type, "challengeToken": challenge_token, "pointJson": point_json},
+            referer=referer, timeout=(3, 10),
+        ))
+
     def add_order(
         self,
         stadium_id: int,
@@ -436,7 +452,8 @@ class XdtyApi:
         price: float = 0,
         is_academy: int = 1,
         is_vip: int = 0,
-        pay_type: int = 1
+        pay_type: int = 1,
+        captcha_verification: str = ""
     ) -> Dict[str, Any]:
         """
         提交最终预约订单 (addOrder)
@@ -458,11 +475,15 @@ class XdtyApi:
             "details[0][area_id]": area_id,
             "details[0][price]": price,
             "uids": "",
-            "captcha": captcha,
             "category_id": category_id,
             "is_vip": is_vip,
             "pay_type": pay_type
         }
+        if captcha_verification:
+            # 行为验证路径按官方前端只提交 captchaVerification，不再附带旧 captcha。
+            data["captchaVerification"] = captcha_verification
+        else:
+            data["captcha"] = captcha
         account = self._uid or _read_session_cookie(self.client.session.cookies)
         key = (str(account), stadium_id, venue_id, date, interval_id) if account else None
         if not _order_lock.acquire(blocking=False):

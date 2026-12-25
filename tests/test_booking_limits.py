@@ -80,6 +80,19 @@ class BookingLimitTests(TestCase):
             self.b.prepare(self.slot)
         self.b.api.choose_verify.assert_not_called()
 
+    def test_behavior_captcha_warms_without_blocking_and_uses_behavior_challenge(self):
+        self.b.api.get_venue_config.return_value = dict(
+            status=1, data=dict(info=dict(behavior_captcha=True, behavior_captcha_type='clickWord')))
+        self.b.warm_hot_path(qualification=True)
+        self.assertEqual(self.b._cached_behavior_kind(), 'clickWord')
+        challenge = dict(captchaType='clickWord', challengeToken='token-1',
+                         secretKey='0123456789abcdef', originalImageBase64='ZmFrZQ==', wordList=['甲', '乙'])
+        self.b.api.get_behavior_captcha.return_value = dict(status=1, data=challenge)
+        prepared = self.b.prepare(self.slot)
+        self.assertEqual(prepared, challenge)
+        self.b.api.get_captcha.assert_not_called()
+        self.assertEqual(self.b.api.get_behavior_captcha.call_count, 1)
+
     def test_temporary_qualification_closure_does_not_set_hard_cache(self):
         from booking import RetryLater
         self.b.api.get_venue_config.return_value = dict(status=1, data=dict(info=dict(isCanAppoint=0, isCanAppointMsg='尚未开放')))

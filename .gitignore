@@ -33,3 +33,6 @@ desktop/web/
 
 /controller.spec
 /release/
+
+# 本地真实验证码样本与标注图（不纳入版本库）
+Study/clickword_live/

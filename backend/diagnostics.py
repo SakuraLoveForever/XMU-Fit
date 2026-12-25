@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import re
 import threading
+import time
 from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
 def application_version(root=None):
@@ -177,10 +178,25 @@ class SuccessHistoryHandler(logging.Handler):
         global _error
         try:
             temporary = self.path.with_suffix('.tmp')
-            temporary.write_text(json.dumps(list(self.history), ensure_ascii=False), encoding='utf-8')
-            temporary.replace(self.path)
+            payload = json.dumps(list(self.history), ensure_ascii=False)
+            # Windows antivirus/indexers can briefly hold a freshly written
+            # file, making the atomic rename fail with PermissionError. Retry
+            # a few times so a transient scanner lock cannot mark diagnostics
+            # as failed or lose the latest booking success history.
+            for attempt in range(6):
+                try:
+                    temporary.write_text(payload, encoding='utf-8')
+                    os.replace(temporary, self.path)
+                    return
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
         except OSError:
-            _error = '成功历史写入失败，请检查日志目录权限或磁盘空间'
+            # A detached handler from an earlier logging directory (for example
+            # a late worker callback) must not poison the active log view.
+            if self is _success_history:
+                _error = '成功历史写入失败，请检查日志目录权限或磁盘空间'
 
     def emit(self, record):
         if not record.getMessage().startswith('预约成功 date='):

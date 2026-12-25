@@ -141,3 +141,53 @@ class OrderDisplayPriorityTests(unittest.TestCase):
             f._plan_validation = (a.client, a.generation, (16, 14), moment.isoformat(), moment - timedelta(seconds=120), time.monotonic() - 120)
             a.start(context={'mode': 'scheduled', 'deadline': deadline})
             f.validate_client.assert_called_once()
+
+    def test_scheduled_start_reuses_fresh_warm_and_stages_preopening_refresh(self):
+        from booking import Booking
+        a, f = self.app, self.app.features
+        a.client = Booking('isolated', 'priority', state_path=self.task_temp.name + '/orders.db')
+        a.client.query = Mock(return_value=[])
+        a.client.warm_hot_path = Mock()
+        a.advance = Mock()
+        a.prepare_solver = Mock(return_value=Mock())
+        f.validate_client = Mock()
+        fixture.WindowTests.sync_worker(self)
+        moment = now().replace(microsecond=0)
+        deadline = moment + timedelta(minutes=15)
+        with patch.object(f, 'current_time', return_value=moment):
+            f._plan_validation = (a.client, a.generation, (16, 14), moment.isoformat(), moment, time.monotonic())
+            f._plan_warmed = (a.client, a.generation, (16, 14), moment.isoformat(), moment, time.monotonic())
+            a.start(context={'mode': 'scheduled', 'deadline': deadline})
+            self.assertTrue(a.monitoring)
+            f.validate_client.assert_not_called()
+            a.client.warm_hot_path.assert_not_called()
+            a.stop()
+            f._plan_warmed = (a.client, a.generation, (16, 14), moment.isoformat(), moment - timedelta(seconds=60), time.monotonic() - 60)
+            a.start(context={'mode': 'scheduled', 'deadline': deadline})
+            a.client.warm_hot_path.assert_called_once()
+
+        # Verify T-60s refresh, T-25s warm, T-5s keepalive trigger in tick().
+        opening = now().replace(microsecond=0) + timedelta(minutes=1)
+        f.plan = Plan(dict(enabled=True, mode='once', once=opening.isoformat(), preflight_minutes=5))
+        f.completed_plans.clear()
+        f.preflight_done.add(opening.isoformat())
+        f.preflight_refresh_done.clear()
+        f.warm_done.clear()
+        f.keepalive_done.clear()
+        a.monitoring = False
+        a.busy = False
+        a.submitting = False
+        a.client.warm_hot_path.reset_mock()
+        a.client.api.get_venue_config = Mock(return_value={'status': 1})
+        f.validate_client.reset_mock()
+        with patch('desktop_features.now', return_value=opening - timedelta(seconds=60)):
+            f.tick()
+            self.assertEqual(f.validate_client.call_count, 1)
+            self.assertIsNotNone(f._plan_validation)
+        with patch('desktop_features.now', return_value=opening - timedelta(seconds=25)):
+            f.tick()
+            a.client.warm_hot_path.assert_called_once()
+            self.assertIsNotNone(f._plan_warmed)
+        with patch('desktop_features.now', return_value=opening - timedelta(seconds=5)):
+            f.tick()
+            a.client.api.get_venue_config.assert_called_once()

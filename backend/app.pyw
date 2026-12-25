@@ -875,6 +875,8 @@ class App(tk.Tk):
                     sorted(self.task_times(entry)), seconds, self.task_rule(entry).get("priority", self.selection.priority))
         reuse_plan_preflight = (self.task_mode == "scheduled"
                                 and self.features.take_plan_preflight(self.client, self.run_deadline))
+        reuse_plan_warm = (self.task_mode == "scheduled"
+                           and self.features.take_plan_warm(self.client, self.run_deadline))
         self.monitoring = True
         self.features.pause_order_display()
         self.generation += 1
@@ -933,7 +935,8 @@ class App(tk.Tk):
                 client.observer=self.features.observer_for(client)
                 if not reuse_plan_preflight:
                     self.features.validate_client(client, progress=progress)
-                client.warm_hot_path()
+                if not reuse_plan_warm:
+                    client.warm_hot_path()
             if cancelled.is_set():
                 raise Cancelled("已停止启动检查")
             if self.solver is None and self._model_cache is None:
@@ -1259,8 +1262,15 @@ class App(tk.Tk):
                     self.features.record_task(day,"stopped")
                     continue
             if type(self.client) is Booking:
-                target = self.features.policy.choose(self.slots, day, times, priority,
-                    use_order=not (self.scheduled_rule and self.scheduled_rule.get("explicit_priority")))
+                use_order = not (self.scheduled_rule and self.scheduled_rule.get("explicit_priority"))
+                target = self.features.policy.choose(self.slots, day, times, priority, use_order=use_order)
+                if self.badminton_mode() == "time" and target is not None and len(times) > 1 and not (use_order and self.features.policy.ordered):
+                    from policies import prefer_roomier
+                    pool = getattr(self.client, '_candidate_slots', ()) or self.slots
+                    better = prefer_roomier(self.features.policy, self.slots, pool, day, times, priority, target)
+                    if better is not None and better.time != target.time:
+                        logger.info("时段余量择优 date=%s preferred=%s selected=%s", day, target.time, better.time)
+                        target = better
             else:
                 target = Selection(times, priority).candidate(self.slots, day)
             if target:
@@ -1291,8 +1301,12 @@ class App(tk.Tk):
             else:
                 self.status.set("所选日期已完成或已停止，请核对官方预约记录")
         else:
-            self.status.set(f"{self.waiting_reasons(dates)}，{self.poll_seconds} 秒后再次查询")
-            self.timer = self.after(self.poll_seconds * 1000, self.poll)
+            fast = (self.task_mode == "scheduled" and self.badminton_mode() == "time"
+                    and getattr(self, "_scheduled_fast_retry", False))
+            self._scheduled_fast_retry = False
+            delay_ms = 250 if fast else self.poll_seconds * 1000
+            self.status.set(f"{self.waiting_reasons(dates)}，{delay_ms / 1000 if fast else self.poll_seconds} 秒后再次查询")
+            self.timer = self.after(delay_ms, self.poll)
         if self.pending:
             self.send_notices()
 
@@ -1387,7 +1401,10 @@ class App(tk.Tk):
                     self.status.set(f"{slot.date} 提交结果待核对，该日停止尝试，继续其他日期")
                     self.advance(generation)
                 elif isinstance(error, RetryLater):
+                    from booking import CapacityFull
                     self._round_outcomes[slot.date] = "预约尝试暂时失败"
+                    if self.task_mode == "scheduled" and self.badminton_mode() == "time" and isinstance(error, CapacityFull):
+                        self._scheduled_fast_retry = True
                     if getattr(booking_client,"multi",False) is not True:self.attempted_dates.add(slot.date)
                     self.advance(generation)
                 else:

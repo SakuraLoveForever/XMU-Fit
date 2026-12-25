@@ -7,7 +7,7 @@ from threading import Event
 
 from booking import Booking, Cancelled, RetryLater, SafeError, CapacityFull, AuthenticationExpired, PreSubmitAuthenticationExpired, badminton_mode
 from diagnostics import logger, redact
-from policies import BEIJING, SubmissionGuard, now
+from policies import BEIJING, SubmissionGuard, now, prefer_roomier
 
 
 UNKNOWN = ("unknown", "提交结果待核对，请检查官方预约记录")
@@ -257,19 +257,11 @@ class QueueRunner:
                 primary = policy.choose(candidates, day, allowed_targets, task['priority'], use_order=False)
                 if mode == 'time' and primary is not None and len(allowed_targets) > 1:
                     pool = [s for s in (getattr(client, '_candidate_slots', ()) or rows) if s.key not in excluded]
-                    free_counts = {}
-                    for item in pool:
-                        if item.date == day and item.time in allowed_targets and item.remaining > 0 and policy.allows(item):
-                            free_counts[item.time] = free_counts.get(item.time, 0) + 1
-                    preferred_count = free_counts.get(primary.time, 0)
-                    if preferred_count == 1:
-                        roomier = {t for t, count in free_counts.items() if count >= 3}
-                        if roomier:
-                            better = policy.choose(candidates, day, roomier, task['priority'], use_order=False)
-                            if better is not None and better.time != primary.time:
-                                logger.info('队列时段余量择优 sport=%s preferred=%s(%s) selected=%s(%s)',
-                                            sport, primary.time, preferred_count, better.time, free_counts.get(better.time, 0))
-                                primary = better
+                    better = prefer_roomier(policy, candidates, pool, day, allowed_targets, task['priority'], primary)
+                    if better is not None and better.time != primary.time:
+                        logger.info('队列时段余量择优 sport=%s preferred=%s selected=%s',
+                                    sport, primary.time, better.time)
+                        primary = better
                 nearby = adjacent_times(rows, day, times) if use_adjacent else set()
                 # An existing target booking must never trigger an extra nearby booking.
                 fallback = (policy.choose(candidates, day, nearby - locks.keys(), task['priority'], use_order=False)

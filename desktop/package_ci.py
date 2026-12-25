@@ -59,7 +59,7 @@ def copy_python(target):
     # Never include unrelated tools or credentials from the build environment.
     modules = set("certifi charset_normalizer cv2 ddddocr flatbuffers google idna numpy numpy.libs "
                   "onnxruntime packaging PIL pythoncom.py pywin32.pth pywin32_system32 requests "
-                  "urllib3 win32 win32com win32comext".split())
+                  "urllib3 win32 win32com win32comext cryptography cffi pycparser".split())
     dest = target / "Lib/site-packages"
     dest.mkdir()
     for name in sorted(modules):
@@ -68,8 +68,10 @@ def copy_python(target):
             shutil.copytree(path, dest / name, ignore=ignore)
         else:
             shutil.copy2(path, dest)
+    for path in site.glob("_cffi_backend*.pyd"):
+        shutil.copy2(path, dest)
     for dist in site.glob("*.dist-info"):
-        if dist.name.split("-")[0].lower() in modules | {"pillow", "protobuf", "pywin32", "opencv_python"}:
+        if dist.name.split("-")[0].lower() in modules | {"pillow", "protobuf", "pywin32", "opencv_python", "cryptography", "cffi", "pycparser"}:
             shutil.copytree(dist, dest / dist.name, ignore=ignore)
 
 
@@ -89,7 +91,7 @@ def stage_windows(folder):
     copy_python(runtime / "python")
     # Fail before publishing if Tk, native DLLs, the controller or OCR imports are missing.
     subprocess.run([str((runtime / "python/python.exe").resolve()), "-E", "-s", "-B", "-c",
-                    "import sys, pathlib, tkinter, win32crypt, cv2, ddddocr, onnxruntime, desktop_bridge; "
+                    "import sys, pathlib, tkinter, win32crypt, cv2, ddddocr, onnxruntime, desktop_bridge, cryptography; "
                     "assert pathlib.Path(sys.prefix).resolve() == pathlib.Path('python').resolve(); "
                     "assert pathlib.Path('desktop/web/index.html').is_file(); "
                     "root=tkinter.Tk();root.withdraw();root.destroy()"], cwd=runtime, check=True, timeout=60)

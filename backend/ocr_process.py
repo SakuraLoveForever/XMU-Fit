@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import struct
+import json
 import subprocess
 import sys
 import threading
@@ -21,12 +22,16 @@ def serve():
             size, = struct.unpack("!I", header)
             if not 0 < size <= 2_000_000:
                 return
-            image = sys.stdin.buffer.read(size)
-            if len(image) != size:
+            payload = sys.stdin.buffer.read(size)
+            if len(payload) != size:
                 return
             try:
-                result = model.solve(image).encode("ascii")
-            except CaptchaError:
+                if payload[:1] == b"\x01":
+                    challenge = json.loads(payload[1:].decode("utf-8"))
+                    result = json.dumps(model.solve_behavior(challenge), separators=(",", ":")).encode("utf-8")
+                else:
+                    result = model.solve(payload).encode("ascii")
+            except (CaptchaError, ValueError, KeyError, TypeError):
                 result = b"invalid"
             out.write(result + b"\n")
 
@@ -65,7 +70,7 @@ class IsolatedSolver:
             if data is not None:
                 proc.stdin.write(struct.pack("!I", len(data)) + data)
                 proc.stdin.flush()
-            reply = proc.stdout.readline(16)
+            reply = proc.stdout.readline(65536)
             if not reply.endswith(b"\n"):
                 raise OSError("model unavailable")
             return reply.rstrip()
@@ -115,6 +120,36 @@ class IsolatedSolver:
             if len(result) != 4 or not result.isalnum():
                 raise CaptchaError("验证码未识别出四位有效字符")
             return result.decode("ascii").lower()
+
+    def solve_behavior(self, challenge):
+        if not isinstance(challenge, dict):
+            raise CaptchaError("行为验证码数据无效")
+        try:
+            encoded = json.dumps(challenge, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except (TypeError, ValueError):
+            raise CaptchaError("行为验证码数据无效") from None
+        payload = b"\x01" + encoded
+        if len(payload) > 2_000_000:
+            raise CaptchaError("行为验证码数据无效")
+        with self._lock:
+            self._ready()
+            try:
+                reply = self._exchange(self._child, 45, payload)
+            except OSError:
+                self._discard()
+                raise CaptchaError("本地验证码模型未响应") from None
+        if reply == b"invalid":
+            raise CaptchaError("行为验证码未识别成功")
+        try:
+            result = json.loads(reply.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._discard()
+            raise CaptchaError("行为验证码识别结果异常") from None
+        if (not isinstance(result, dict)
+                or result.get("captchaType") not in ("clickWord", "blockPuzzle")):
+            self._discard()
+            raise CaptchaError("行为验证码识别结果异常")
+        return result
 
     def close(self):
         # Interrupt pending reads before waiting for the worker's lock.

@@ -33,7 +33,7 @@ subprocess.run([
     '--target-arch', 'arm64', '--distpath', str(work / 'dist'),
     '--workpath', str(work / 'build'), '--specpath', str(Path.cwd()),
     '--paths', str(work), '--paths', str(Path.cwd() / 'backend'),
-    '--collect-all', 'ddddocr', '--hidden-import', 'keyring.backends.macOS',
+    '--collect-all', 'ddddocr', '--collect-all', 'cryptography', '--hidden-import', 'keyring.backends.macOS',
     '--add-data', 'desktop/web:desktop/web', *imports, 'backend/macos/entry.py',
 ], check=True)
 subprocess.run(['ditto', work / 'dist/controller', resources / 'backend'], check=True)

@@ -44,6 +44,23 @@ class SlotPolicy:
         return (min if priority == "earliest" else max)(candidates, key=lambda s: s.time, default=None)
 
 
+def prefer_roomier(policy, candidates, pool, day, allowed_targets, priority, primary, moment=None):
+    """Switch off a single remaining court when another authorized target has 3+ free courts."""
+    if primary is None or len(allowed_targets) <= 1:
+        return primary
+    free_counts = {}
+    for item in pool:
+        if item.date == day and item.time in allowed_targets and item.remaining > 0 and policy.allows(item, moment):
+            free_counts[item.time] = free_counts.get(item.time, 0) + 1
+    if free_counts.get(primary.time, 0) == 1:
+        roomier = {t for t, count in free_counts.items() if count >= 3}
+        if roomier:
+            better = policy.choose(candidates, day, roomier, priority, moment, use_order=False)
+            if better is not None and better.time != primary.time:
+                return better
+    return primary
+
+
 class SubmissionGuard:
     """Rechecked by booking at every cancellation boundary, including before HTTP."""
     def __init__(self, event, slot, stopped, policy, clock=now, day_versions=None):

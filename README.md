@@ -26,7 +26,7 @@
 
 <br />
 
-[在线体验](https://sakuraloveforever.github.io/XMU-Fit/) · [视频介绍](#视频介绍) · [核心特性](#核心特性) · [快速开始](#快速开始) · [界面一览](#界面一览) · [系统架构](#系统架构) · [本地开发](#本地开发) · [English](#quick-start-en)
+[在线体验](https://sakuraloveforever.github.io/XMU-Fit/) · [视频介绍](#视频介绍) · [核心特性](#核心特性) · [快速开始](#快速开始) · [界面一览](#界面一览) · [系统架构](#系统架构) · [本地开发](#本地开发) · [加入交流群](#加入交流群) · [English](#quick-start-en)
 
 </div>
 
@@ -279,6 +279,22 @@ Download the latest release package from [GitHub Releases](https://github.com/Sa
 Sign in via WeCom QR code or the built-in school auth window. Auto-booking on launch is enabled by default — turn it off in **Settings → Account & System** if you only want to browse availability. Use **退出程序** (Quit) to stop background tasks completely.
 
 </details>
+
+---
+
+## 加入交流群
+
+<div align="center">
+
+<a href="docs/images/qq-group.png">
+  <img src="docs/images/community-banner.png" width="100%" alt="加入 XMU Fit QQ 交流群（群号 1126647015），点击查看高清入群二维码" />
+</a>
+
+**QQ 交流群：1126647015**
+
+用 QQ 扫码，或搜索群号加入。点击横幅查看高清二维码。
+
+</div>
 
 ---
 

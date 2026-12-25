@@ -160,6 +160,7 @@ class Booking:
         self._tls = threading.local()
         self._prepared = None
         self._prepared_at = 0
+        self._prepared_behavior = False
         self._court_rotation = {}
         self.state_path = Path(state_path or data_root() / "orders.sqlite3")
         try:
@@ -336,6 +337,109 @@ class Booking:
             self._tls.recheck = previous
             self._tls.prepare_check = previous_check
 
+    BEHAVIOR_CACHE_SECONDS = 180
+
+    def _remember_behavior(self, info):
+        enabled = isinstance(info, dict) and info.get('behavior_captcha') in (True, 1, '1', 'true')
+        kind = ''
+        if enabled:
+            kind = 'clickWord' if str(info.get('behavior_captcha_type') or '').strip() == 'clickWord' else 'blockPuzzle'
+        try:
+            self.api._behavior_captcha = (
+                self.STADIUM, self.VENUE, getattr(self.client, 'session_generation', 0),
+                time.monotonic(), kind)
+        except Exception:
+            pass
+        return kind
+
+    def _cached_behavior_kind(self):
+        cached = getattr(self.api, '_behavior_captcha', None)
+        if not isinstance(cached, tuple) or len(cached) != 5:
+            return None
+        stadium, venue, generation, at, kind = cached
+        if (stadium, venue, generation) != (self.STADIUM, self.VENUE, getattr(self.client, 'session_generation', 0)):
+            return None
+        try:
+            age = time.monotonic() - float(at)
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= age <= self.BEHAVIOR_CACHE_SECONDS:
+            return None
+        return kind if isinstance(kind, str) else ''
+
+    def _behavior_kind(self):
+        kind = self._cached_behavior_kind()
+        if kind is not None:
+            return kind
+        # Real XdtyApi is primed by warm_hot_path so preparation does not add
+        # another network round-trip to the release-time hot path.
+        if isinstance(self.api, XdtyApi):
+            return ''
+        try:
+            config = self.api.get_venue_config(self.STADIUM, self.VENUE, int(self.court['category_id']))
+        except Exception:
+            return ''
+        if (isinstance(config, dict) and config.get('status') == 1
+                and isinstance(config.get('data'), dict) and isinstance(config['data'].get('info'), dict)):
+            return self._remember_behavior(config['data']['info'])
+        return ''
+
+    def _behavior_verification(self, challenge, solution):
+        from behavior_captcha import encrypt_payload
+        kind = challenge.get('captchaType') if isinstance(challenge, dict) else None
+        if kind == 'clickWord':
+            points = solution.get('points') if isinstance(solution, dict) else solution
+            words = challenge.get('wordList') or []
+            if not isinstance(points, (list, tuple)) or len(points) != len(words):
+                raise CaptchaError('行为验证码识别结果数量不符')
+            payload = []
+            for point in points:
+                if not isinstance(point, (list, tuple)) or len(point) != 2:
+                    raise CaptchaError('行为验证码识别坐标异常')
+                try:
+                    x, y = int(round(float(point[0]))), int(round(float(point[1])))
+                except (TypeError, ValueError, OverflowError):
+                    raise CaptchaError('行为验证码识别坐标异常') from None
+                if not (0 <= x <= 10000 and 0 <= y <= 10000):
+                    raise CaptchaError('行为验证码识别坐标异常')
+                payload.append({'x': x, 'y': y})
+        elif kind == 'blockPuzzle':
+            raw_x = solution.get('x') if isinstance(solution, dict) else solution
+            if isinstance(raw_x, bool) or not isinstance(raw_x, (int, float)):
+                raise CaptchaError('滑块验证码识别结果异常')
+            try:
+                x = int(round(float(raw_x)))
+            except (TypeError, ValueError, OverflowError):
+                raise CaptchaError('滑块验证码识别结果异常') from None
+            if not 0 <= x <= 10000:
+                raise CaptchaError('滑块验证码识别结果异常')
+            payload = {'x': x, 'y': 5}
+        else:
+            raise CaptchaError('不支持的行为验证码类型')
+        try:
+            point_json = encrypt_payload(payload, challenge.get('secretKey'))
+        except Exception:
+            raise CaptchaError('行为验证码校验准备失败') from None
+        try:
+            result = self.api.verify_behavior_captcha(kind, challenge.get('challengeToken'), point_json)
+        except SafeError:
+            raise
+        except Exception:
+            raise RetryLater('行为验证码校验请求网络异常') from None
+        if isinstance(result, dict) and result.get('status') == -1:
+            raise PreSubmitAuthenticationExpired('学校登录已失效，需要重新验证')
+        if not isinstance(result, dict) or result.get('status') != 1:
+            info = str(result.get('info', '')) if isinstance(result, dict) else ''
+            error = response_failure(info, '行为验证未通过，请重试')
+            if isinstance(error, (AuthenticationExpired, RetryLater)):
+                raise error
+            raise CaptchaError('行为验证未通过，请重试') from None
+        data = result.get('data')
+        proof = data.get('captchaVerification') if isinstance(data, dict) else None
+        if not isinstance(proof, str) or not proof.strip() or len(proof) > 4096:
+            raise CaptchaError('行为验证结果异常，请重试')
+        return proof.strip()
+
     def warm_hot_path(self, *, qualification=False, deadline=None, query_only=False):
         """Pre-warm UID, stadium session context, and TLS keep-alive before drop time."""
         try:
@@ -349,24 +453,27 @@ class Booking:
                 logger.info('场馆会话激活未完成，跳过本轮无效余量探测 stadium=%s', self.STADIUM)
                 raise RetryLater('学校场馆会话准备暂未完成') from None
             logger.debug("开抢前会话预热跳过（非致命）", exc_info=True)
-        if qualification and (deadline is None or deadline - time.monotonic() >= 10):
+        config_due = deadline is None or deadline - time.monotonic() >= 10
+        if config_due and (qualification or (not query_only and self._cached_behavior_kind() is None)):
             try:
                 config = self.api.get_venue_config(self.STADIUM, self.VENUE, int(self.court['category_id']))
-                info = config.get('data', {}).get('info', {})
-                if config.get('status') == 1 and isinstance(info, dict):
-                    if info.get('isCanAppoint') in (False, 0, '0'):
-                        error = response_failure(info.get('isCanAppointMsg', ''), '学校当前不允许预约，请在官方小程序核对预约资格')
-                        if isinstance(error, RetryLater) or isinstance(error, AuthenticationExpired):
-                            raise error
-                        self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), str(error))
-                        raise QualificationError(str(error))
-                    if info.get('needRemark') in (1, '1'):
-                        self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), '场馆要求填写预约备注，请在官方小程序预约')
-                        raise QualificationError(self.api._qualification[-1])
-                    if info.get('verify_phone') in (True, 1, '1') and not info.get('phone'):
-                        self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), '场馆要求验证手机号，请在官方小程序完成')
-                        raise QualificationError(self.api._qualification[-1])
-                    self.api._qualification = None
+                info = config.get('data', {}).get('info', {}) if isinstance(config, dict) else {}
+                if isinstance(config, dict) and config.get('status') == 1 and isinstance(info, dict):
+                    self._remember_behavior(info)
+                    if qualification:
+                        if info.get('isCanAppoint') in (False, 0, '0'):
+                            error = response_failure(info.get('isCanAppointMsg', ''), '学校当前不允许预约，请在官方小程序核对预约资格')
+                            if isinstance(error, RetryLater) or isinstance(error, AuthenticationExpired):
+                                raise error
+                            self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), str(error))
+                            raise QualificationError(str(error))
+                        if info.get('needRemark') in (1, '1'):
+                            self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), '场馆要求填写预约备注，请在官方小程序预约')
+                            raise QualificationError(self.api._qualification[-1])
+                        if info.get('verify_phone') in (True, 1, '1') and not info.get('phone'):
+                            self.api._qualification = (self.STADIUM, self.VENUE, self.client.session_generation, time.monotonic(), '场馆要求验证手机号，请在官方小程序完成')
+                            raise QualificationError(self.api._qualification[-1])
+                        self.api._qualification = None
             except SafeError:
                 raise
             except Exception:
@@ -599,6 +706,7 @@ class Booking:
                 except Exception:
                     raise RetryLater('学校场馆会话准备暂未完成') from None
             self._prepared = None
+            self._prepared_behavior = False
             try:
                 self._check_day(slot)
                 fresh = self._fresh(slot) if do_recheck else self._validate_local_slot(slot)
@@ -625,6 +733,35 @@ class Booking:
                 if not isinstance(result, dict) or result.get("status") != 1:
                     info = str(result.get("info", "")) if isinstance(result, dict) else ""
                     raise response_failure(info, '学校预约预校验未通过，请在官方小程序核对预约资格和场次')
+                behavior_kind = self._behavior_kind()
+                if behavior_kind:
+                    try:
+                        response = self.api.get_behavior_captcha()
+                    except SafeError:
+                        raise
+                    except Exception:
+                        raise CaptchaError('行为验证码获取失败') from None
+                    if isinstance(response, dict) and response.get('status') == -1:
+                        raise PreSubmitAuthenticationExpired('学校登录已失效，需要重新验证')
+                    if not isinstance(response, dict) or response.get('status') != 1:
+                        info = str(response.get('info', '')) if isinstance(response, dict) else ''
+                        error = response_failure(info, '行为验证码获取失败，请稍后重试')
+                        if isinstance(error, RetryLater):
+                            raise CaptchaError('行为验证码获取失败，请稍后重试') from None
+                        raise error
+                    try:
+                        from behavior_captcha import normalize_challenge
+                        challenge = normalize_challenge(response)
+                    except ValueError:
+                        raise CaptchaError('行为验证码数据异常') from None
+                    if prepared_context[:2] != (self.court, self.client.session_generation):
+                        raise SafeError('场馆或登录状态已变化，请重新获取验证码')
+                    self._prepared = slot.key
+                    self._prepared_at = time.monotonic()
+                    self._prepared_context = prepared_context
+                    self._prepared_behavior = True
+                    logger.info("行为验证码已获取 type=%s", challenge['captchaType'])
+                    return challenge
                 image = self.api.get_captcha()
                 if not isinstance(image, bytes) or not image or len(image) > 2_000_000:
                     raise SafeError("验证码获取失败")
@@ -641,12 +778,20 @@ class Booking:
             except Exception:
                 raise RetryLater("预约预校验或验证码请求网络异常") from None
 
-    def submit(self, slot, code, cancel_event=None, submit_gate=None, *, recheck=None):
+    def submit(self, slot, code, cancel_event=None, submit_gate=None, *, recheck=None, behavior=False):
         do_recheck = getattr(self._tls, "recheck", True) if recheck is None else recheck
         with self._lock:
             if self._prepared != slot.key or time.monotonic() - self._prepared_at > 120:
                 raise SafeError("请重新获取该场次验证码")
-            if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]{4}", code.strip()):
+            if bool(behavior) != bool(getattr(self, "_prepared_behavior", False)):
+                raise SafeError("验证方式已变化，请重新获取验证码")
+            verification = ""
+            if behavior:
+                verification = code.strip() if isinstance(code, str) else ""
+                if (not verification or len(verification) > 4096
+                        or any(ord(char) < 33 for char in verification)):
+                    raise SafeError("行为验证结果无效，请重新获取验证码")
+            elif not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]{4}", code.strip()):
                 raise SafeError("请输入四位验证码")
             try:
                 self._check_day(slot)
@@ -693,7 +838,8 @@ class Booking:
                     area_name=fresh.area_name, date=fresh.date, week=fresh.week,
                     week_msg=fresh.week_name, interval_time=fresh.time,
                     interval_id=fresh.interval_id, area_id=fresh.column_id,
-                    captcha=code.strip(), price=0, category_id=int(fresh.category_id))
+                    captcha="" if behavior else code.strip(), price=0, category_id=int(fresh.category_id),
+                    captcha_verification=verification)
             except Exception:
                 self._observe(event_id=attempt_id,kind='submit',elapsed_ms=(time.perf_counter()-submit_started)*1000,captcha_ok=None)
                 logger.exception("预约提交结果未知，已保留防重记录")
@@ -702,7 +848,9 @@ class Booking:
             sport_name = {'2':'乒乓球','3':'羽毛球','8':'健身房','9':'网球'}.get(self.court['category_id'], '其他')
             outcome = ('success' if result.get('status') == 1 else 'failed') if known else 'unknown'
             logger.info('预约阶段耗时 phase=submit outcome=%s sport=%s elapsed_ms=%.1f', outcome, sport_name, (time.perf_counter()-submit_started)*1000)
-            captcha_ok = (True if result.get('status') == 1 else (False if '验证码' in str(result.get('info','')) else None)) if known else None
+            info_text = str(result.get('info', '')) if isinstance(result, dict) else ''
+            captcha_ok = (True if result.get('status') == 1 else
+                          (False if ('验证码' in info_text or (behavior and '验证' in info_text)) else None)) if known else None
             self._observe(event_id=attempt_id,kind='submit',elapsed_ms=(time.perf_counter()-submit_started)*1000,captcha_ok=captcha_ok)
             business_result("预约提交业务结果", result)
             if not isinstance(result, dict) or result.get("outcome_unknown") or result.get("duplicate") or result.get("in_progress") or result.get("status") not in (0, 1, -1):
@@ -716,8 +864,16 @@ class Booking:
                 except sqlite3.Error:
                     raise SafeError("预约未成功且本地状态保存失败，请核对官方预约记录") from None
                 info = str(result.get("info", ""))
-                if "验证码" in info:
-                    raise CaptchaRejected("学校未接受本次验证码，正在重新识别")
+                if behavior:
+                    if "验证" in info or "参数错误" in info:
+                        raise CaptchaRejected("行为验证未通过，正在重新获取验证")
+                else:
+                    if "验证码" in info:
+                        raise CaptchaRejected("学校未接受本次验证码，正在重新识别")
+                    if ("验证参数错误" in info or "安全验证" in info
+                            or "验证失败" in info or "验证未通过" in info):
+                        self._remember_behavior({'behavior_captcha': True, 'behavior_captcha_type': ''})
+                        raise CaptchaRejected("学校已启用行为验证，正在重新获取验证")
                 error = response_failure(info, '学校拒绝了本次预约，请核对预约资格或重新登录')
                 if isinstance(error, AuthenticationExpired):
                     raise SafeError('学校拒绝了本次预约，请核对预约资格或重新登录')
@@ -1134,13 +1290,26 @@ class Booking:
             logger.info("自动验证码处理 attempt=%s", attempt+1)
             self._cancelled(cancel_event)
             phase_at = time.perf_counter()
-            image = self.prepare(slot, recheck=recheck)
+            prepared = self.prepare(slot, recheck=recheck)
             sport = {'2':'乒乓球','3':'羽毛球','8':'健身房','9':'网球'}.get(self.court['category_id'], '其他')
             logger.info('预约阶段耗时 phase=prepare outcome=success sport=%s elapsed_ms=%.1f', sport, (time.perf_counter() - phase_at) * 1000)
             self._cancelled(cancel_event)
             try:
                 phase_at = time.perf_counter()
-                code = solver.solve(image)
+                if isinstance(prepared, dict):
+                    solve_behavior = getattr(solver, 'solve_behavior', None)
+                    if not callable(solve_behavior):
+                        raise CaptchaError('当前验证码模型不支持行为验证')
+                    solution = solve_behavior(prepared)
+                    logger.info('预约阶段耗时 phase=ocr outcome=success sport=%s elapsed_ms=%.1f behavior=%s',
+                                sport, (time.perf_counter() - phase_at) * 1000, prepared.get('captchaType'))
+                    self._cancelled(cancel_event)
+                    proof = self._behavior_verification(prepared, solution)
+                    self._cancelled(cancel_event)
+                    self.submit(slot, proof, cancel_event=cancel_event, submit_gate=submit_gate,
+                                recheck=recheck, behavior=True)
+                    return
+                code = solver.solve(prepared)
                 logger.info('预约阶段耗时 phase=ocr outcome=success sport=%s elapsed_ms=%.1f', sport, (time.perf_counter() - phase_at) * 1000)
                 if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9]{4}", code):
                     raise CaptchaError("验证码未识别出四位有效字符")

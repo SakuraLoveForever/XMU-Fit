@@ -56,6 +56,10 @@ class DesktopFeatures:
         self.stopped = set()
         self.day_versions = {}
         self.preflight_done = set()
+        self.preflight_refresh_done = set()
+        self.warm_done = set()
+        self.keepalive_done = set()
+        self._plan_warmed = None
         self.paused_run = None
         self.last_login_check = 0
         self.warming = False
@@ -147,6 +151,20 @@ class DesktopFeatures:
                 and scope == (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))
                 and key == expected.isoformat()
                 and 0 <= age <= 90 and abs(age - wall_age) <= 5)
+
+    def take_plan_warm(self, client, deadline):
+        warmed = getattr(self, "_plan_warmed", None)
+        self._plan_warmed = None
+        if not warmed or deadline is None:
+            return False
+        old_client, generation, scope, key, wall, monotonic = warmed
+        age = time.monotonic() - monotonic
+        wall_age = (self.current_time() - wall).total_seconds()
+        expected = deadline - PLAN_RUN_LIMIT
+        return (old_client is client and generation == self.app.generation
+                and scope == (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))
+                and key == expected.isoformat()
+                and 0 <= age <= 45 and abs(age - wall_age) <= 5)
 
     def pause_order_display(self):
         reason = self.orders_priority_reason()
@@ -932,29 +950,93 @@ class DesktopFeatures:
                 self.timer=app.after(1000,self.tick)
                 return
             upcoming=self.plan.next(completed=self.completed_plans)
-            if upcoming and upcoming[0].isoformat() not in self.preflight_done and now() >= upcoming[0]-timedelta(minutes=self.plan.preflight_minutes):
-                key=upcoming[0].isoformat()
-                self.preflight_done.add(key)
+            if upcoming:
+                key = upcoming[0].isoformat()
+                lead = (upcoming[0] - now()).total_seconds()
                 client, generation = app.client, app.generation
                 scope = (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))
-                session_generation=getattr(getattr(client,'client',None),'session_generation',None)
-                from copy import deepcopy
-                preflight_plan=deepcopy(self.plan.serialize())
-                def checked(result,error):
-                    if app.client is not client or app.generation != generation:
-                        return
-                    if (error and self.plan.enabled and self.plan.serialize()==preflight_plan and session_generation==getattr(getattr(client,'client',None),'session_generation',None)
-                            and scope==(getattr(client,'STADIUM',None),getattr(client,'VENUE',None))):
-                        current=self.plan.next(completed=self.completed_plans)
-                        if current and current[0].isoformat()==key:
-                            self.preflight_failed(client,upcoming[1],upcoming[0],error,'orders')
-                    self.plan_status.set("登录预检通过" if not error else "登录预检未通过，请及时重新认证")
-                    self._plan_validation = ((client, generation, scope, key, self.current_time(), time.monotonic())
-                                             if not error else None)
-                if not app.work(lambda:self.validate_client(client, target_days=(upcoming[1],)),checked):
-                    self.preflight_done.discard(key)
-                self.timer=app.after(1000,self.tick)
-                return
+                session_generation = getattr(getattr(client, 'client', None), 'session_generation', None)
+                from copy import copy, deepcopy
+                if key not in self.preflight_done and lead <= self.plan.preflight_minutes * 60:
+                    self.preflight_done.add(key)
+                    if lead <= 65:
+                        self.preflight_refresh_done.add(key)
+                    preflight_plan = deepcopy(self.plan.serialize())
+                    def checked(result, error):
+                        if app.client is not client or app.generation != generation:
+                            return
+                        if (error and self.plan.enabled and self.plan.serialize() == preflight_plan
+                                and session_generation == getattr(getattr(client, 'client', None), 'session_generation', None)
+                                and scope == (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))):
+                            current = self.plan.next(completed=self.completed_plans)
+                            if current and current[0].isoformat() == key:
+                                self.preflight_failed(client, upcoming[1], upcoming[0], error, 'orders')
+                        self.plan_status.set("登录预检通过" if not error else "登录预检未通过，请及时重新认证")
+                        self._plan_validation = ((client, generation, scope, key, self.current_time(), time.monotonic())
+                                                 if not error else None)
+                    if not app.work(lambda: self.validate_client(client, target_days=(upcoming[1],)), checked):
+                        self.preflight_done.discard(key)
+                        if lead <= 65:
+                            self.preflight_refresh_done.discard(key)
+                    self.timer = app.after(1000, self.tick)
+                    return
+                if (type(client) is Booking and key not in self.preflight_refresh_done
+                        and 15 < lead <= 65):
+                    self.preflight_refresh_done.add(key)
+                    preflight_plan = deepcopy(self.plan.serialize())
+                    def refreshed(result, error):
+                        if app.client is not client or app.generation != generation:
+                            return
+                        if (error and self.plan.enabled and self.plan.serialize() == preflight_plan
+                                and session_generation == getattr(getattr(client, 'client', None), 'session_generation', None)
+                                and scope == (getattr(client, 'STADIUM', None), getattr(client, 'VENUE', None))):
+                            current = self.plan.next(completed=self.completed_plans)
+                            if current and current[0].isoformat() == key:
+                                self.preflight_failed(client, upcoming[1], upcoming[0], error, 'orders')
+                        if not error:
+                            self.plan_status.set("开抢前复核通过，等待准点发起")
+                            self._plan_validation = (client, generation, scope, key, self.current_time(), time.monotonic())
+                    if not app.work(lambda: self.validate_client(client, target_days=(upcoming[1],)), refreshed):
+                        self.preflight_refresh_done.discard(key)
+                    self.timer = app.after(1000, self.tick)
+                    return
+                if (type(client) is Booking and key not in self.warm_done
+                        and 10 < lead <= 30):
+                    self.warm_done.add(key)
+                    def warm():
+                        warm_client = copy(client)
+                        warm_client._court_rotation = {}
+                        warm_client.warm_hot_path(qualification=True, deadline=time.monotonic() + lead - 5)
+                    def warmed(_result, error):
+                        if app.client is not client or app.generation != generation:
+                            return
+                        if error:
+                            from booking import QualificationError
+                            if isinstance(error, QualificationError):
+                                self.preflight_failed(client, upcoming[1], upcoming[0], error, 'qualification')
+                        else:
+                            self._plan_warmed = (client, generation, scope, key, self.current_time(), time.monotonic())
+                    if not app.work(warm, warmed):
+                        self.warm_done.discard(key)
+                    self.timer = app.after(1000, self.tick)
+                    return
+                if (type(client) is Booking and key not in self.keepalive_done
+                        and 2 < lead <= 6):
+                    self.keepalive_done.add(key)
+                    budget = round(max(0.5, min(2.0, (lead - 2.0) / 2)), 2)
+                    timeout = (min(1.5, budget), budget)
+                    court = getattr(client, 'court', None) or {}
+                    def ping():
+                        if court.get('stadium_id') and court.get('venue_id') and court.get('category_id'):
+                            client.api.get_venue_config(int(court['stadium_id']), int(court['venue_id']), int(court['category_id']), timeout=timeout)
+                    def pinged(_result, error):
+                        if error:
+                            import logging
+                            logging.getLogger('fitness').debug('计划开抢前保活跳过（非致命）', exc_info=False)
+                    if not app.work(ping, pinged):
+                        self.keepalive_done.discard(key)
+                    self.timer = app.after(500, self.tick)
+                    return
             due=self.plan.due(completed=self.completed_plans)
             if due:
                 key,entry=due
@@ -974,6 +1056,12 @@ class DesktopFeatures:
                     self.completed_plans.add(key); self.persist_plan_completion()
             upcoming=self.plan.next(completed=self.completed_plans)
             self.plan_status.set(f"下一次 {upcoming[0]:%m-%d %H:%M} → {upcoming[1]}" if upcoming else "本轮计划已结束或错过执行时间")
+            if upcoming:
+                lead = (upcoming[0] - now()).total_seconds()
+                if 0 < lead <= 2.0:
+                    self.sync_runtime()
+                    self.timer=app.after(max(10, min(100, int(lead * 1000))), self.tick)
+                    return
         self.sync_runtime()
         self.timer=app.after(1000,self.tick)
 
