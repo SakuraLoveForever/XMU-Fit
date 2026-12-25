@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.22",
+  "id": "v1.1.23",
   "enabled": true,
-  "version": "1.1.22",
-  "title": "发现新版本 v1.1.22",
-  "message": "本次更新\n• 预约计划检测到旧场馆残留时段后会自动清理并静默保存，不再显示警告或要求点击「一键移除失效时段」；启动、刷新场次和切换场馆时都会按当前场馆的免费时段自动校准",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.22"
+  "version": "1.1.23",
+  "title": "发现新版本 v1.1.23",
+  "message": "本次更新\n\n更多改进请查看更新详情。",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.23"
 }
