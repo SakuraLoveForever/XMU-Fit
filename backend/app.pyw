@@ -673,6 +673,10 @@ class App(tk.Tk):
         self.slots = slots
         self.features._login_expiry_resumed = None
         self.features.record(slots)
+        try:
+            self.features.clean_plan_slots(slots)
+        except Exception:
+            pass
         dates = sorted({s.date for s in slots})
         if self.badminton_mode() == "court":
             today = calendar_date.today()

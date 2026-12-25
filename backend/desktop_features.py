@@ -581,6 +581,39 @@ class DesktopFeatures:
         priority = rule.get("priority", lobby.get("priority", self.app.selected_priority()))
         return dict(rule, times=sorted(times), priority=priority, explicit_priority="priority" in rule)
 
+    def clean_plan_slots(self, slots):
+        """Drop times the current venue no longer offers, without asking or reporting.
+
+        Called after every live slot refresh. Only free slots of the current query
+        count, matching what the plan page treats as valid for the current venue.
+        """
+        if self.app.badminton_mode() == "court":
+            return False
+        available = {getattr(slot, "time", "") for slot in slots
+                     if getattr(slot, "price", 0) == 0 and getattr(slot, "time", "")}
+        if not available:
+            return False
+        changed = False
+        for rule in self.plan.weekly_rules.values():
+            if isinstance(rule, dict) and isinstance(rule.get("times"), list):
+                kept = [time for time in rule["times"] if time in available]
+                if kept != rule["times"]:
+                    rule["times"] = kept
+                    changed = True
+        for rule in self.plan.exceptions.values():
+            if (isinstance(rule, dict) and not rule.get("rest")
+                    and isinstance(rule.get("times"), list)):
+                kept = [time for time in rule["times"] if time in available]
+                if kept != rule["times"]:
+                    rule["times"] = kept
+                    changed = True
+        if changed:
+            try:
+                self.app.persist()
+            except Exception:
+                pass
+        return changed
+
     def preview_plan(self, candidate=None):
         try:
             plan = candidate if candidate is not None else self.read_plan()

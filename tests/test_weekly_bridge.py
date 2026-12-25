@@ -123,6 +123,21 @@ class WeeklyBridgeTests(unittest.TestCase):
         self.dispatch("plan_save", weekly_rules={"0": dict(self.rule, times=[])})
         self.assertEqual(self.f.plan.weekly_rules["0"]["times"], [])
 
+    def test_stale_plan_slots_are_cleaned_silently(self):
+        self.f.plan = Plan({
+            "weekly_rules": {"0": {"times": ["17:00-18:00", "19:30-21:00"]}},
+            "exceptions": {"2030-01-07": {"times": ["18:00-19:00"], "priority": "latest"}},
+        })
+        slots = [SimpleNamespace(time="19:30-21:00", price=0),
+                 SimpleNamespace(time="18:00-19:00", price=5)]
+        self.assertTrue(self.f.clean_plan_slots(slots))
+        self.assertEqual(self.f.plan.weekly_rules["0"]["times"], ["19:30-21:00"])
+        self.assertEqual(self.f.plan.exceptions["2030-01-07"]["times"], [])
+        self.f.app.persist.assert_called_once()
+        self.assertFalse(self.f.clean_plan_slots(slots))
+        self.f.app.persist.assert_called_once()
+        self.assertEqual(self.f.plan_status.get(), "")
+
     def test_invalid_rules_are_atomic(self):
         for action in ("plan_save", "plan_preview"):
             for rules in (None, [], {}, {"6": self.rule}, {"0": self.rule, "7": self.rule},
