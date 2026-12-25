@@ -1,8 +1,8 @@
 {
-  "id": "notice-20261225-verify-change",
+  "id": "v1.1.21",
   "enabled": true,
-  "version": "",
-  "title": "预约验证方式变更通知",
-  "message": "近期场馆预约系统的验证方式发生变更，当前版本可能会出现验证失败或无法完成预约的情况。\n\n我们正在抓紧适配与修复，请耐心等待后续版本更新。修复完成后会第一时间通过软件内更新提示通知大家，感谢理解与支持！",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases"
+  "version": "1.1.21",
+  "title": "发现新版本 v1.1.21",
+  "message": "本次更新\n• 新增 QQ 交流群：群号 1126647015，扫码或在 README 查看二维码即可加入交流\n• 适配学校预约行为验证：自动识别 AJ-Captcha 文字点选与滑块验证，提交 captchaVerification 完成下单，并保留旧图形验证码分支\n• 自动预约计划在开抢前增加登录复核、场馆会话预热与保活；羽毛球多时段按余量择优，并在有名额但暂未提交成功时快速重试\n• 无界面验证工具新增扫码登录、离线回放与在线验证模式，便于排查验证流程\n• 修复成功历史文件在 Windows 上偶发被短暂占用时写入失败的问题；增加重试并避免旧日志处理器污染当前日志状态",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.21"
 }
