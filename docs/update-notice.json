@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.20",
+  "id": "notice-20261225-verify-change",
   "enabled": true,
-  "version": "1.1.20",
-  "title": "发现新版本 v1.1.20",
-  "message": "本次更新\n• 修复计划启用后切换场馆仍可能向错误场馆发起预检或空转抢场的问题，以及多任务队列占用时计划未避让的隐患；现会在场馆不一致时自动跳过本轮计划并发出提醒\n• 修复预约计划时间轴在日期例外为「临时启用」但未激活时误显示为「例外休息」的文案错误\n更多改进请查看更新详情。",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.20"
+  "version": "",
+  "title": "预约验证方式变更通知",
+  "message": "近期场馆预约系统的验证方式发生变更，当前版本可能会出现验证失败或无法完成预约的情况。\n\n我们正在抓紧适配与修复，请耐心等待后续版本更新。修复完成后会第一时间通过软件内更新提示通知大家，感谢理解与支持！",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases"
 }
