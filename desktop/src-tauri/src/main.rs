@@ -139,8 +139,8 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
     }
     let (tx,rx)=mpsc::channel();
     link.tx.send((payload,Some(tx))).map_err(|_|"本机服务已断开，请退出后重新启动")?;
-    tauri::async_runtime::spawn_blocking(move||rx.recv()).await.map_err(|_|"请求中断")?
-        .map_err(|_|"本机服务已退出")?
+    let reply=tauri::async_runtime::spawn_blocking(move||rx.recv()).await.map_err(|_|"请求中断")?;
+    reply.map_err(|_|"本机服务已退出")?
 }
 
 fn serve(
@@ -175,28 +175,61 @@ fn serve(
        .stdin(Stdio::piped()).stdout(Stdio::piped())
        .stderr(if verify {Stdio::inherit()} else {Stdio::null()});
     if verify {cmd.arg("--offline");}
-    let mut child=cmd.spawn()?;
-    let mut input=child.stdin.take().unwrap();
-    let mut output=BufReader::new(child.stdout.take().unwrap());
     let mut revision: Option<(bool, Option<u64>)>=None;
-    loop {
+    let mut restarts = 0u32;
+    let mut started_at: Option<Instant> = None;
+    let mut quiet_restart = false;
+    'backend: loop {
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                restarts += 1;
+                if verify || restarts > 5 { return Err(error.into()); }
+                std::thread::sleep(Duration::from_millis(500));
+                continue 'backend;
+            }
+        };
+        let mut input=child.stdin.take().unwrap();
+        let mut output=BufReader::new(child.stdout.take().unwrap());
+        if started_at.map(|at| at.elapsed() > Duration::from_secs(60)).unwrap_or(true) {
+            restarts = 0;
+        }
+        started_at = Some(Instant::now());
+        loop {
         let wait_ms = if matches!(revision, Some((false, _))) { 250 } else { 1000 };
         let (payload,reply)=match rx.recv_timeout(Duration::from_millis(wait_ms)){
             Ok(job)=>job,
             Err(mpsc::RecvTimeoutError::Timeout)=>(json!({"action":"snapshot"}),None),
-            Err(_)=>break
+            Err(_)=>{
+                drop(input);
+                let _=child.wait();
+                window.app_handle().exit(0);
+                return Ok(());
+            }
         };
         let mut line=String::new();
-        if writeln!(input,"{}",payload).is_err() || output.read_line(&mut line)?==0 {
-            if let Some(sp)=splash.take() { let _=sp.destroy(); }
-            if !child.wait()?.success(){return Err("backend failed".into())}
-            break
-        }
-        let mut state:Value=serde_json::from_str(&line)?;
+        let received = writeln!(input,"{}",payload).is_ok()
+            && matches!(output.read_line(&mut line), Ok(read) if read > 0);
+        let state = if received { serde_json::from_str::<Value>(&line).ok() } else { None };
+        let Some(mut state) = state else {
+            if let Some(tx)=reply { let _=tx.send(Ok(json!({"error":"本机服务异常退出，正在自动恢复"}))); }
+            let _=child.kill();
+            let _=child.wait();
+            if verify { return Err("backend failed".into()); }
+            restarts += 1;
+            if restarts > 5 { return Err("backend failed repeatedly".into()); }
+            std::thread::sleep(Duration::from_millis(600));
+            revision = None;
+            quiet_restart = true;
+            continue 'backend;
+        };
         if state["closed"]==true {
             if let Some(sp)=splash.take() { let _=sp.destroy(); }
             if let Some(tx)=reply {let _=tx.send(Ok(state));}
-            break
+            drop(input);
+            let _=child.wait();
+            window.app_handle().exit(0);
+            return Ok(());
         }
         if verify {
             state["verify"]=json!(true);
@@ -206,6 +239,10 @@ fn serve(
         else if let Some(visible)=state["ui"]["visible"].as_bool(){
             let current=(visible,state["ui"]["revision"].as_u64());
             if revision!=Some(current){
+                if quiet_restart {
+                    quiet_restart = false;
+                    revision = Some(current);
+                } else {
                 let prev = revision;
                 revision = Some(current);
                 if visible {
@@ -274,15 +311,12 @@ fn serve(
                     if let Some(sp) = splash.take() { let _ = sp.destroy(); }
                     window.hide()?;
                 }
+                }
             }
         }
         if let Some(tx)=reply {let _=tx.send(Ok(state));}
     }
-    if let Some(sp)=splash.take() { let _=sp.destroy(); }
-    drop(input);
-    child.wait()?;
-    window.app_handle().exit(0);
-    Ok(())
+    }
 }
 // Isolated school window: no desktop commands, callback only via parent pipe.
 fn official_login() {
@@ -372,4 +406,3 @@ fn main(){
         }
     });
 }
-

@@ -887,8 +887,10 @@ function App() {
         fail("程序已退出，可以关闭此标签页。");
         return r;
       }
-      if (r.error) warn(r.error);
-      else if (action !== "snapshot") warn("");
+      if (r.error) {
+        if (action === "snapshot" && String(r.error).includes("正在自动恢复")) return r;
+        warn(r.error);
+      } else if (action !== "snapshot") warn("");
       if (r.ui) {
         if (rev.current !== r.ui.revision) {
           rev.current = r.ui.revision;
