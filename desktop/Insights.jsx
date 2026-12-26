@@ -46,7 +46,7 @@ export function parseStats(text = "") {
   };
 }
 
-export default function Insights({ text }) {
+export default function Insights({ text, venue }) {
   const [hover, setHover] = useState(null);
   const [showRaw, setShowRaw] = useState(false);
   const { parsed } = parseStats(text);
@@ -56,7 +56,7 @@ export default function Insights({ text }) {
 
   const hoverText = hover
     ? `${DAYS[hover.c]} ${hover.hour} · 观测到 ${hover.count} 段空位（${levelLabel(hover.lvl)}）`
-    : "悬停任意格子查看具体空位频次与拥挤度；无采样不表示没有空位";
+    : venue ? `当前场馆 · ${venue}` : "悬停查看空位频次，无采样不表示没有空位";
 
   if (!hours.length) {
     return (

@@ -291,8 +291,24 @@ class Bridge:
         plan["day_rules"] = {str(i+1): f.plan.weekly_rules[str(i)] for i in range(7)
                              if isinstance(f.plan.weekly_rules.get(str(i)),dict)}
         plan["day_rules"].update({k:v for k,v in f.plan.exceptions.items() if isinstance(v,dict)})
+        plan["once_rule"] = None
+        if f.plan.mode == "once":
+            try:
+                occurrences = f.plan.occurrences()
+                if occurrences:
+                    _, entry = occurrences[0]
+                    plan["once_rule"] = dict(f.execution_rule(f.plan, entry), once=f.plan.once,
+                                             offset=f.plan.entry_offset, entry=entry)
+            except (ValueError, TypeError):
+                pass
         plan.update(enabled=f.plan.enabled,status=f.plan_status.get(),preview=f.preview.get('1.0','end-1c'))
         orders=f.orders
+        # A snapshot can race a session replacement before a page is reopened.
+        # Never export another account's cached rows or its admission QR payload.
+        order_owner = getattr(orders, 'account', None)
+        current_owner = getattr(a.client, 'account', None)
+        if isinstance(order_owner, str) and order_owner != current_owner:
+            orders.clear_account()
         self.sports.sync()
         records=[dict(display_key=self.sports.display_token(r),order_key=self.sports.display_token(r,order_only=True),cancel_key=self.sports.token(r),date=r.date,week=r.week,time=r.time,campus=r.campus,venue=r.venue,status=r.status_text,details=r.public_details,qr_payload=r.qr_payload if r.state == 'active' and not orders.loading else '') for r in getattr(orders,'visible',())]
         settings={k:getattr(f,k).get() for k in SETTING_FIELDS}
@@ -321,6 +337,7 @@ class Bridge:
             logs=log_texts,log_rows=log_rows,runtime={'settings':self.runtime.settings,'status':self.runtime.status,'platform':sys.platform},
             diagnostics={'running':bool(self._diag and self._diag.running),'records':[{'time':time.strftime('%H:%M:%S',time.localtime(r.timestamp)),'host':r.host,'elapsed_ms':round(r.elapsed_ms,1),'state':r.state} for r in (list(self._diag.records) if self._diag else [])]},
             notice=self.notice.active,
+            reminder_notice=f.reminder_notice_for_view(),
             ui={'visible':self.visible,'page':self.page,'revision':self.revision})
 
     def editable(self):
@@ -662,7 +679,10 @@ class Bridge:
             channel=request.get('channel')
             if channel not in ('email','serverchan'):raise ValueError('未知渠道')
             f.channel_hub.clear_credentials(channel)
-        elif action=='reminders_save':f.reminders.configure(**self.values(request))
+        elif action=='reminders_save':
+            f.reminders.configure(**self.values(request))
+            if not f.reminder_notice_for_view():f.clear_reminder_notice()
+        elif action=='reminder_dismiss':f.dismiss_reminder_notice(request.get('id'))
         elif action=='identity_save':
             v=self.values(request)
             if any(k not in ('account','remember_account','auto_login') for k in v):raise ValueError('账号偏好格式错误')

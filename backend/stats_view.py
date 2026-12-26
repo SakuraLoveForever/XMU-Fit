@@ -4,9 +4,10 @@ from datetime import datetime
 from reminders import BJ
 
 class StatsView(ttk.Frame):
-    def __init__(self,parent,store_provider,account_provider,run_async=None):
+    def __init__(self,parent,store_provider,account_provider,run_async=None,*,venue_provider=None):
         super().__init__(parent,padding=12)
         self.provider,self.account,self.run_async=store_provider,account_provider,run_async
+        self.venue_provider=venue_provider or (lambda: (None, ''))
         self.days=7;self.generation=0
         row=ttk.Frame(self);row.pack(fill='x')
         for days in (7,30):ttk.Button(row,text=f'近{days}天',command=lambda d=days:self.refresh(d)).pack(side='left',padx=3)
@@ -27,10 +28,11 @@ class StatsView(ttk.Frame):
 
     def refresh(self,days=7):
         self.days=days;self.generation+=1;generation=self.generation;account=self.account()
+        venue,label=self.venue_provider()
         store=self.provider()
         self.retention.set(str(store.retention_days))
         def done(data,error):
-            if generation!=self.generation or account!=self.account():return
+            if generation!=self.generation or account!=self.account() or venue!=self.venue_provider()[0]:return
             if error:self.show('统计读取失败；预约继续独立运行。');return
             def value(number,suffix=''):return '无样本' if number is None else f'{number:.2f}'+suffix
             lines=[f'近{days}天，按当前账号与目标日期去重',
@@ -39,18 +41,20 @@ class StatsView(ttk.Frame):
                 f"验证码通过 {value(data['captcha_rate']*100 if data['captcha_rate'] is not None else None,'%')}（{data['captcha_samples']} 个确认样本）；平均响应 {value(data['response_ms'],'ms')}",
                 f"本次统计模块运行 {data['uptime_seconds']:.0f} 秒；可观察空位时长下界 {data['observed_available_seconds']:.0f} 秒；缺采样段 {data['gaps']}",
                 '连续相同余量只更新采样心跳；长间隔拆段，持续时长不跨缺口。首次观察不宣称首次放票。', '', '星期/小时观察到空位的段数（北京时间；包括首次观察和缺口后再次观察）：']
+            if label:lines.insert(4, f'余量统计仅包含 {label}，不含旧版未区分场馆的样本。')
             lines += [f'星期{week} {hour:02}:00：{count}' for (week,hour),count in sorted(data['appearances'].items())]
             lines += ['', '余量变化趋势：']
-            for venue,day,slot,first,last,remaining,occupation,count,appearance in data['rows']:
+            for _,day,slot,first,last,remaining,occupation,count,appearance in data['rows']:
                 stamp=datetime.fromtimestamp(first,BJ).strftime('%m-%d %H:%M:%S')
                 lines.append(f'{stamp} | {day} {slot} | 余量{remaining} | {occupation} | {appearance} | {count}次采样')
             if not data['rows']:lines.append('无余量样本；请在系统设置启用统计并正常查询。')
             if data['error']:lines.append(data['error'])
             self.show('\n'.join(lines))
         # Independent reader lane: never claim App.work's booking worker.
-        if self.run_async:
-            self.run_async(lambda:store.details(days,account),done)
-        else:done(store.details(days,account),None)
+        def read():
+            return store.details(days,account,venue=venue)
+        if self.run_async:self.run_async(read,done)
+        else:done(read(),None)
 
     def apply_retention(self):
         try:

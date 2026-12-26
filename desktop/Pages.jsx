@@ -243,6 +243,9 @@ function Plan({ s, run, busy, go }) {
   const onceStamp = normalizeStamp(v.once);
   const onceExpired = v.mode === "once" && !!onceStamp && onceStamp < nowBJ;
   const onceHint = v.mode === "once" && onceExpired ? `所选一次定时（${onceStamp.replace("T", " ").slice(5)}）已过触发时间，请改为未来时间` : "";
+  const savedOnceRule = !dirty && v.mode === "once" && p.once_rule &&
+    normalizeStamp(p.once_rule.once) === onceStamp && Number(p.once_rule.offset) === advanceNum
+      ? p.once_rule : null;
   const buildRow = (i) => {
     // The backend enumerates operation days, not entry days.
     const operation = bjDateStr(i);
@@ -252,12 +255,12 @@ function Plan({ s, run, busy, go }) {
     const stamp = once ? onceStamp : `${operation}T${openTime}`;
     const rule = !once && p.day_rules?.[ds];
     const ex = !once && exceptions.find(e => e.date === ds);
-    const scheduled = once ? stamp.slice(0, 10) === operation
+    const scheduled = once ? stamp.slice(0, 10) === operation && !savedOnceRule?.rest
       : rule ? !rule.rest : ex ? ex.mode === "enable" : days.includes(wd);
     const expired = scheduled && stamp < nowBJ;
     return { ds, wd, active: scheduled && !expired, expired, ex,
       opText: stamp.replace("T", " ").slice(5),
-      slots: once ? ((!s.settings?.shared_times && s.day_times?.[ds]?.times) || s.times || [])
+      slots: once ? (savedOnceRule?.times ?? ((!s.settings?.shared_times && s.day_times?.[ds]?.times) || s.times || []))
         : rule?.times || v.weekly_rules?.[wd - 1]?.times || [],
     };
   };
@@ -806,10 +809,15 @@ function Orders({ s, run, busy }) {
 }
 
 /* ---------- PAGE 5: STATS (Quantum Crosshair Heatmap + Retention Controls) ---------- */
-function Statistics({ s, run, busy }) {
+function Statistics({ s, run, send, busy }) {
   const st = s.stats || {};
   const [days, setDays] = useState(st.days || 7);
   const [retention, setRetention] = useState(String(st.retention || 30));
+  const scope = courtScopeKey(s.court);
+  useEffect(() => {
+    if (s.has_session && !s.verify) send("stats_refresh", { days });
+  }, [scope, s.orders?.scope_key, s.has_session]);
+  useEffect(() => { if (st.retention) setRetention(String(st.retention)); }, [st.retention]);
   const hasSamples = st.text && st.text !== "无样本";
   const parsed = parseStats(hasSamples ? st.text : "");
   const ringC = 163.3;
@@ -885,7 +893,7 @@ function Statistics({ s, run, busy }) {
 
       <div className="stats-right">
         {hasSamples ? (
-          <Insights text={st.text} />
+          <Insights text={st.text} venue={formatCourtLabel(s.court)} />
         ) : (
           <section className="v-glass hud-corners heatmap-card">
             <span className="c-tl" aria-hidden="true" />

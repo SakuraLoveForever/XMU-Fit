@@ -189,6 +189,9 @@ class SportsDesk:
         f = a.features
         a.stop(manual=True, pause_plan=False)
         client.use_court(court)
+        if hasattr(f, "stats_view"):
+            f.stats_view.generation += 1
+            f.stats_view.show("")
         if template:
             preset["court"] = dict(client.court)
             if "daily_limit" in preset:

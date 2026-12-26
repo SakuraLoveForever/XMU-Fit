@@ -1102,6 +1102,12 @@ function App() {
         </aside>
 
         <div className="workspace">
+          {!error && s.reminder_notice && (
+            <div className="v-toast" role="status" aria-live="polite" aria-label="入场提醒" style={{ maxWidth: "min(520px, calc(100vw - 32px))", maxHeight: "50vh", overflowY: "auto", borderRadius: 16 }}>
+              <span style={{ whiteSpace: "pre-line", overflowWrap: "anywhere" }}>{s.reminder_notice.text}</span>
+              <button type="button" aria-label="关闭入场提醒" onClick={() => send("reminder_dismiss", { id: s.reminder_notice.id })}><X size={16} /></button>
+            </div>
+          )}
           {error && (
             <div className="v-toast is-err" role="alert">
               <i className="toast-dot" aria-hidden="true" />

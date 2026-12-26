@@ -135,13 +135,14 @@ class NotificationIntegrationTests(unittest.TestCase):
         self.app.features.capture_reminder_session({'sid':'fixture-sid','uid':'fixture-user'})
         reader=self.app.features.new_reminder_booking()
         done=threading.Event();apis=[]
-        def fresh(api):
+        def fresh(api, *, active_only):
             apis.append(api);return OrderSnapshot((),True,1)
         source._lock.acquire()
         try:
-            with patch('orders.fetch_orders',side_effect=fresh):
+            with patch('orders.fetch_orders',side_effect=fresh) as fetch:
                 worker=threading.Thread(target=lambda:(reader.fetch_orders(),done.set()))
                 worker.start();self.assertTrue(done.wait(.3));worker.join(1)
+                fetch.assert_called_once_with(apis[0], active_only=True)
         finally:source._lock.release()
         self.assertEqual(reader.account,source.account)
         self.assertIsNot(apis[0].client,source.client)

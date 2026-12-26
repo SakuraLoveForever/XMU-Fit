@@ -353,6 +353,7 @@ class App(tk.Tk):
         self.log_window = LogWindow(self)
 
     def _session(self):
+        previous = getattr(getattr(self, 'client', None), 'account', None)
         self.features._reminder_session=None
         session = load("session")
         self.loaded_session=(session.get("sid"),session.get("uid"))
@@ -374,6 +375,7 @@ class App(tk.Tk):
         else:
             self.client = None
             self.account.configure(text="尚未授权学校账号")
+        self.features.account_changed(previous, getattr(self.client, 'account', None))
 
     def work(self, fn, done):
         notice_lane = getattr(self, "_notice_lane", False)
@@ -559,6 +561,10 @@ class App(tk.Tk):
             self.status.set("无法保存登录结果，请重新认证")
             if identity:identity.status.set(self.status.get())
             return
+        if self.__dict__.get('submitting', False):
+            # Preserve the owner of an in-flight receipt until its result is known.
+            self.features.session_changed()
+            return
         self._session()
         self.controls()
         if self.client:
@@ -593,7 +599,8 @@ class App(tk.Tk):
                 return
             if self.features.auto_resume.get() and saved.get("dates") and not saved.get("stopped"):
                 return  # Existing recovery tick owns this task, including deadline checks.
-            owner = self.settings.get("selection_account") or saved.get("account")
+            owner = (self.settings.get("selection_account") or saved.get("account")
+                     or self.features._account(getattr(self.features.plan, 'account', None)))
             if owner and owner != client.account:
                 self.status.set("账号已变更，请确认时段后手动开始预约")
                 return
@@ -832,6 +839,9 @@ class App(tk.Tk):
         if self.busy or self.monitoring or self.submitting or self.login_process:
             return
         context=context or {}
+        if context.get('mode') == 'scheduled' and not self.features.plan_account_allowed():
+            self.status.set('账号已变化，请重新确认并启用预约计划')
+            return
         if not self.test_mode and self.test_cancellations.has_pending(self.test_account()):
             test_status = self.test_cancellations.snapshot(self.test_account()).get('status')
             self.status.set(test_status if isinstance(test_status,str) and test_status else "测试订单正在等待取消或核对，请稍后开始")
@@ -1268,7 +1278,7 @@ class App(tk.Tk):
                 if uncertain:
                     self._round_outcomes[day] = "已有订单未核销或状态待核对"
                     self.features.stopped.add(day)
-                    self.features.record_task(day, "stopped")
+                    self.features.record_pending_submissions(self.client, day)
                 else:
                     self.completed_dates.add(day)
                 reason = ('、'.join(f"{tm}（{'结果待核对' if value == 'unknown' else '有效预约'}）" for tm,value in sport_states.items()) if sport_states else '本地提交结果待核对' if state == 'unknown' else '本地已有成功预约')
@@ -1288,6 +1298,8 @@ class App(tk.Tk):
                 except Exception as exc:
                     self.failed(exc)
                     return
+                if any(self.slot_locks[day].get(tm) == 'unknown' for tm in times):
+                    self.features.record_pending_submissions(self.client, day)
                 times = set(times) - self.slot_locks[day].keys()
                 times = {tm for tm in times if (day, tm) not in self._test_successes}
                 if not times:
@@ -1440,6 +1452,11 @@ class App(tk.Tk):
                     except Exception as state_error:
                         self.failed(state_error)
                         return
+                    if unknown:
+                        self.features.record_task(slot.date, 'unknown', owner=booking_client, slot=slot)
+                elif type(booking_client) is Booking and not isinstance(error, (Cancelled, RetryLater)):
+                    # With the daily limit off, statistics must not change which days stop.
+                    self.features.record_uncertain_submission(booking_client, slot)
                 if isinstance(error,Cancelled) and generation==self.generation and self.monitoring:
                     self._round_outcomes[slot.date] = "本轮尝试已取消"
                     if getattr(booking_client,"multi",False) is not True:self.attempted_dates.add(slot.date)
@@ -1479,7 +1496,7 @@ class App(tk.Tk):
             if self.daily_limit(booking_client):
                 self.completed_dates.add(slot.date)
                 self.features.snapshot(stopped=not self.monitoring)
-            self.features.record_task(slot.date,"success")
+            self.features.record_task(slot.date,"success", owner=booking_client, slot=slot)
             owner=booking_client.account if type(booking_client) is Booking else getattr(booking_client,'account','')
             self.features.notify_success(slot,owner)
             if not self.features.notifications.get():
@@ -1493,11 +1510,20 @@ class App(tk.Tk):
                 self.advance(generation)
         def perform():
             nonlocal test_token, slot
+            # A worker may spend the rest of the allowed window checking a
+            # captcha. Recheck at every prepare/submit boundary, including retry.
+            def submit_allowed():
+                self.monitor_progress(generation, booking_client, cancel)('')
+                if self.run_deadline and self.features.current_time() >= self.run_deadline:
+                    raise Cancelled('预约等待窗口已结束')
+                return True
             if test_minutes is not None and type(booking_client) is Booking:
                 test_token=self.test_cancellations.prepare(booking_client, slot, test_minutes, cancel_event=cancel)
                 self._cancelled_test_submission(cancel)
             with (booking_client.fast_path() if type(booking_client) is Booking else nullcontext()):
                 try:
+                    if type(booking_client) is Booking and self.run_deadline is not None:
+                        return booking_client.auto_book(slot, self.solver, cancel, submit_gate=submit_allowed)
                     return booking_client.auto_book(slot, self.solver, cancel)
                 except PreSubmitAuthenticationExpired:
                     # Only a proven pre-submit authentication failure permits recovery.

@@ -20,5 +20,5 @@ class ReadonlyOrders:
         client=ApiClient()
         try:
             client.set_session_token(self.snapshot.sid)
-            return fetch_orders(XdtyApi(client,self.snapshot.uid))
+            return fetch_orders(XdtyApi(client,self.snapshot.uid),active_only=True)
         finally:client.session.close()

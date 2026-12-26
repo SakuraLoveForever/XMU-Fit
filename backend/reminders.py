@@ -38,6 +38,7 @@ class ReminderService:
         self.lock=threading.Lock();self.closed=threading.Event();self.thread=None
         self.booking_factory=booking_factory;self.account_provider=account_provider
         self.clock=clock or (lambda:datetime.now(BJ));self._source_booking=None;self._source_account=''
+        self._desktop_valid = frozenset()
 
         self.events=queue.Queue(maxsize=100);self.status='提醒关闭；退出程序后不会提醒';self.sender=feishu_sender;self.extra_sender=extra_sender;self.channel_enabled=channel_enabled
         self.enabled=False;self.minutes=30;self.desktop=True;self.feishu=False;self.wechat=False;self.system=False;self.email=False;self.serverchan=False
@@ -52,6 +53,7 @@ class ReminderService:
             if extra:self.wechat,self.system,self.email,self.serverchan=map(bool,extra)
             row=db.execute('SELECT enabled,minutes,desktop,feishu FROM reminder_settings WHERE id=1').fetchone()
             if row:self.enabled,self.minutes,self.desktop,self.feishu=bool(row[0]),row[1],bool(row[2]),bool(row[3])
+        if self.enabled:self.status='提醒已启用；仅在本程序运行时检查'
 
     @contextmanager
     def _db(self):
@@ -152,12 +154,20 @@ class ReminderService:
         try:
             from booking import Booking
             if isinstance(booking,Booking):
+                from reminder_context import ReadonlyOrders, ReminderSession
                 sid=booking.client.session.cookies.get('PHPSESSID')
-                booking=Booking(sid,booking.api._uid,state_path=booking.state_path)
+                if not sid:raise ValueError('No session')
+                booking=ReadonlyOrders(ReminderSession(str(sid),str(booking.api._uid),booking.account))
         except Exception:
             self.status='提醒暂不可用：无法建立独立只读会话';return False
         self.thread=threading.Thread(target=self.check,args=(booking,),kwargs=dict(now=now,hook=hook,secret=secret),daemon=True,name='FitnessReminders')
-        self.thread.start();return True
+        try:
+            self.thread.start()
+        except (RuntimeError,OSError):
+            self.thread=None
+            self.status='提醒检查暂未启动，将于下一轮重试'
+            return False
+        return True
 
     def check(self,booking,*,now=None,hook='',secret=''):
         if self.closed.is_set() or not self.enabled:return
@@ -166,7 +176,10 @@ class ReminderService:
         try:
             snapshot=self._official_snapshot(booking)
             if not snapshot.complete:
+                self._desktop_valid = frozenset()
                 self.status='官方分页或详情不全；本轮不提醒';return
+            self._desktop_valid = frozenset((booking.account, self.metadata_for(order, booking.account)['order_identity'])
+                                            for order in snapshot.records if order.state == 'active' and order.is_gym)
             for order in snapshot.records:
                 if self.closed.is_set() or not self.enabled:return
                 if order.state!='active' or not order.is_gym or not order.order_id:continue
@@ -179,6 +192,9 @@ class ReminderService:
                 for channel,enabled in (('desktop',self.desktop),('feishu',self.feishu),('wechat',self.wechat),('system',self.system),('email',self.email),('serverchan',self.serverchan)):
                     if not enabled or self.closed.is_set() or not self.enabled or not self._channel_allowed(channel):continue
                     metadata=self.metadata_for(order,booking.account)
+                    with self._db() as db:
+                        row=db.execute('SELECT state FROM reminders WHERE account=? AND identity=? AND channel=?',(booking.account,identity,channel)).fetchone()
+                    if row:continue
                     if self.delivery_guard(metadata,channel,current+timedelta(seconds=time.monotonic()-check_began))!='allow':continue
                     if channel in ('wechat','system','email','serverchan') and self.extra_sender is None:
                         self.status='新提醒渠道尚未连接，请检查通知设置';continue
@@ -205,14 +221,22 @@ class ReminderService:
                         state='unknown';self.status='提醒未确认接收；为防重复不会自动重发，请人工核对'
                     with self._db() as db:db.execute('UPDATE reminders SET state=? WHERE account=? AND identity=? AND channel=?',(state,booking.account,identity,channel))
                     if state=='accepted':self.status='提醒已提交；接口接收不代表用户已看到'
-        except Exception:self.status='官方核对或提醒存储异常；未解除预约防重'
+        except Exception:
+            self._desktop_valid = frozenset()
+            self.status='官方核对或提醒存储异常；未解除预约防重'
 
-    def desktop_events(self,account):
+    def desktop_notice_allowed(self,metadata):
+        return ((metadata.get('account'), metadata.get('order_identity')) in self._desktop_valid
+                and self.local_delivery_guard(metadata, 'desktop') == 'allow')
+
+    def desktop_events(self,account,*,structured=False):
         result=[]
         while True:
             try:owner,text,metadata=self.events.get_nowait()
             except queue.Empty:break
-            if owner==account and self.local_delivery_guard(metadata,'desktop')=='allow':result.append(text)
+            if owner==account and self.desktop_notice_allowed(metadata):
+                notice_id=hashlib.sha256((owner+'|'+metadata['order_identity']).encode()).hexdigest()
+                result.append(dict(id=notice_id,text=text,metadata=metadata) if structured else text)
         return result
 
     def close(self):

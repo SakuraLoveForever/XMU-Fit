@@ -1,6 +1,7 @@
 """Optional desktop controls. All widget access stays in Tk's thread."""
 from datetime import timedelta
 from pathlib import Path
+import json
 import os
 import queue
 import re
@@ -68,6 +69,9 @@ class DesktopFeatures:
         self.reconciliations=queue.Queue()
         self._reminder_session=None
         self._renewed_reminder_sessions=queue.Queue()
+        self._last_reminder_check = None
+        self._reminder_check_key = None
+        self._reminder_notice = None
         self.day_times = app.settings.get("day_times", {})
         if not isinstance(self.day_times,dict):self.day_times={}
         try:self.plan = Plan(app.settings.get("plan"))
@@ -95,7 +99,8 @@ class DesktopFeatures:
         EventNotificationsView(pages["系统设置"],self.event_notifier).pack(fill="x",padx=12,pady=12)
         from stats_view import StatsView
         for child in pages["数据统计"].winfo_children():child.destroy()
-        self.stats_view=StatsView(pages["数据统计"],self.get_store,lambda:getattr(app.client,"account",""),app.background)
+        self.stats_view=StatsView(pages["数据统计"],self.get_store,lambda:getattr(app.client,"account",""),
+                                  app.background,venue_provider=self.statistics_venue)
         self.stats_view.pack(fill="both",expand=True)
         from reminders import ReminderService
         self.reminders=ReminderService(data_root()/"reminders.sqlite3")
@@ -286,6 +291,64 @@ class DesktopFeatures:
         self.app.after(500, verify)
         self.app.after(30000, expire)
 
+    @staticmethod
+    def _account(value):
+        return value if isinstance(value, str) and value else None
+
+    def plan_account_allowed(self):
+        owner = self._account(getattr(self.plan, 'account', None))
+        current = self._account(getattr(getattr(self.app, 'client', None), 'account', None))
+        return not owner or owner == current
+
+    def account_changed(self, previous, current):
+        """Invalidate account-owned presentation and keep plan consent scoped."""
+        previous, current = self._account(previous), self._account(current)
+        owner = self._account(getattr(self.plan, 'account', None))
+        changed = False
+        if not owner:
+            saved = self.app.storage_load('task_snapshot') or {}
+            owner = (self._account(self.app.settings.get('selection_account'))
+                     or self._account(saved.get('account')) or previous or current)
+            if owner:
+                self.plan.account = owner
+                changed = True
+        if self.plan.enabled and (not current or owner != current):
+            self.plan.enabled = False
+            self.plan.authorized_at = None
+            self.plan_status.set('账号已变化，计划已暂停，请重新确认并启用')
+            changed = True
+        if previous != current:
+            self.app.cancel_event.set()
+            self.app.generation += 1
+            self.paused_run = None
+            self._plan_validation = None
+            self._plan_warmed = None
+            self.preflight_done.clear()
+            self.preflight_refresh_done.clear()
+            self.warm_done.clear()
+            self.keepalive_done.clear()
+            self.recovery_attempted = bool(previous)
+            if previous or owner != current:
+                self.completed_plans.clear()
+            self.stopped.clear()
+            self.app.completed_dates.clear()
+            self.app.slot_locks.clear()
+            self.app._tried_slots.clear()
+            if previous or owner != current:
+                self.app.target_dates = []
+                self.app.slots = []
+                self.app.date.set('')
+            self.orders.clear_account()
+            self.clear_reminder_notice()
+            self.stats_view.generation += 1
+            self.stats_view.show('')
+            self._stats_snapshot = (self.stats_enabled.get(), self.store, current or '')
+        if changed:
+            try:
+                self.app.persist()
+            except (OSError, ValueError):
+                self.plan_status.set('计划账号状态无法保存，请核对数据目录后重新启用')
+
     def session_changed(self):
         if self.app._closing:return
         session=self.app.storage_load('session')
@@ -319,6 +382,7 @@ class DesktopFeatures:
         if saved.get("test_run") and not app.test_mode:return False
         self.paused_run=None
         if not self.plan.enabled and saved.get("mode") == "scheduled":return False
+        if saved.get("mode") == "scheduled" and not self.plan_account_allowed():return False
         if self.plan.enabled and saved.get("mode") != "scheduled":return False
         if not app.client or saved['account']!=getattr(app.client,'account',None):return False
         if any(day<now().date().isoformat() for day in saved['dates']):return False
@@ -413,7 +477,7 @@ class DesktopFeatures:
                         logger.exception("取消后的队列执行记录更新失败")
         for order in result.confirmed:
             if getattr(app.client,"multi",False) is not True:app.completed_dates.add(order.date)
-            self.record_task(order.date,'success')
+            self.record_task(order.date,'success', slot=order)
             self.notify_success(order,account)
             if not self.notifications.get():continue
             value=Slot(order.date,order.time,0,'',order.area_id,order.venue,'',order.week,0,_confirmed=True,notice_owner=account,venue=order.venue)
@@ -492,7 +556,8 @@ class DesktopFeatures:
                 exceptions[day]=value=="1"
         exceptions={**{key:value for key,value in self.plan.exceptions.items() if isinstance(value,dict)},**exceptions}
         return Plan(dict(enabled=True,mode=self.mode.get(),once=self.once.get(),weekdays=weekdays,open_time=self.open_time.get(),entry_offset=offset,preflight_minutes=preflight,exceptions=exceptions,weekly_rules=self.plan.weekly_rules,
-                         weekly_priority=self.plan.weekly_priority,court=self.plan.court))
+                         weekly_priority=self.plan.weekly_priority,court=self.plan.court,
+                         once_lobby=self.mode.get() == "once", account=getattr(self.plan, "account", "")))
 
     def save_day_rule(self):
         from datetime import datetime
@@ -522,6 +587,8 @@ class DesktopFeatures:
 
     def restore(self, *, automatic=False):
         saved=self.app.storage_load("task_snapshot");app=self.app
+        if saved.get("mode") == "scheduled" and not self.plan_account_allowed():
+            self.plan_status.set('账号已变化，请重新确认并启用预约计划');return
         if automatic and not self.plan.enabled and saved.get("mode") == "scheduled":
             return
         if automatic and self.plan.enabled and saved.get("mode") != "scheduled":
@@ -556,6 +623,9 @@ class DesktopFeatures:
     def enable_plan(self, candidate=None):
         try:
             self.plan = candidate if candidate is not None else self.read_plan()
+            current = self._account(getattr(getattr(self.app, 'client', None), 'account', None))
+            if current:
+                self.plan.account = current
             self.plan.enabled = True
             self.plan.authorized_at = now().isoformat()
             self.plan_status.set("计划已开启")
@@ -573,7 +643,7 @@ class DesktopFeatures:
 
     def execution_rule(self, plan, entry):
         # Legacy plans without independent slots inherit the lobby for that date.
-        rule = plan.rules_for(entry)
+        rule = {} if plan.mode == "once" and plan.once_lobby else plan.rules_for(entry)
         if "times" in rule and "priority" in rule:
             return dict(rule, times=sorted(rule["times"]), explicit_priority=True)
         lobby = {} if self.shared_times.get() else self.day_times.get(entry, {})
@@ -588,6 +658,10 @@ class DesktopFeatures:
         count, matching what the plan page treats as valid for the current venue.
         """
         if self.app.badminton_mode() == "court":
+            return False
+        from scheduling import court_key
+        current = getattr(getattr(self.app, "client", None), "court", None)
+        if self.plan.court and court_key(self.plan.court) != court_key(current):
             return False
         available = {getattr(slot, "time", "") for slot in slots
                      if getattr(slot, "price", 0) == 0 and getattr(slot, "time", "")}
@@ -701,8 +775,17 @@ class DesktopFeatures:
             self.store=StatisticsStore(data_root()/"availability.sqlite3")
         return self.store
 
+    def statistics_venue(self):
+        from scheduling import court_key, format_court
+        court = getattr(self.app.client, 'court', None)
+        key = court_key(court)
+        # Old samples used "16" for every venue. Never assign them to a specific court.
+        return ('court:' + '|'.join(key), format_court(court)) if key else ('unassigned', '')
+
     def record(self,slots):
-        if self.stats_enabled.get(): self.get_store().record(slots,account=getattr(self.app.client,"account",""))
+        if self.stats_enabled.get():
+            self.get_store().record(slots, account=getattr(self.app.client,"account",""),
+                                    venue=self.statistics_venue()[0])
 
     def refresh_stats(self,days):
         try:
@@ -844,6 +927,61 @@ class DesktopFeatures:
         snapshot=self._reminder_session
         return snapshot.account if snapshot else ''
 
+    def reminder_notice_for_view(self):
+        notices = [notice for notice in (getattr(self, '_reminder_notice', None) or ())
+                   if self.reminders.desktop_notice_allowed(notice['metadata'])]
+        if not notices:
+            return None
+        import hashlib
+        identity = hashlib.sha256('|'.join(notice['id'] for notice in notices).encode()).hexdigest()
+        return {'id': identity, 'text': '\n\n'.join(notice['text'] for notice in notices)}
+
+    def clear_reminder_notice(self):
+        """Drop account-bound presentation without HTTP or booking-state changes."""
+        self._reminder_notice = None
+        prior = getattr(self, '_reminder_status_text', None)
+        if prior and self.app.status.get() == prior:
+            self.app.status.set('入场提醒已结束或状态已更新')
+        self._reminder_status_text = None
+
+    def dismiss_reminder_notice(self, identity):
+        current = self.reminder_notice_for_view()
+        if current and current['id'] == identity:
+            self.clear_reminder_notice()
+
+    def tick_reminders(self):
+        """Start one independent live read per minute and consume desktop messages on Tk."""
+        app, service = self.app, self.reminders
+        if app._closing:return
+        account = self.reminder_account()
+        config = (account, service.enabled, service.minutes, service.desktop, service.feishu,
+                  service.wechat, service.system, service.email, service.serverchan)
+        moment = time.monotonic()
+        if config != getattr(self, '_reminder_check_key', None):
+            self._reminder_check_key = config
+            self._last_reminder_check = None
+            self.clear_reminder_notice()
+        previous = getattr(self, '_last_reminder_check', None)
+        if (account and service.enabled and app.client and
+                (previous is None or moment < previous or moment - previous >= 60)):
+            self._last_reminder_check = moment
+            # This factory only copies immutable credentials. All HTTP runs inside
+            # ReminderService's dedicated worker, with no booking Session or ledger.
+            booking = self.new_reminder_booking()
+            if booking is not None:
+                service.check_async(booking, hook=app.hook.get().strip(), secret=app.secret.get().strip())
+        for notice in service.desktop_events(account, structured=True):
+            notices = self._reminder_notice or []
+            if not any(item['id'] == notice['id'] for item in notices):
+                self._reminder_notice = [*notices, notice]
+        current = self.reminder_notice_for_view()
+        if current:
+            if not app.busy and not app.monitoring and not app.submitting:
+                app.status.set(current['text'])
+                self._reminder_status_text = current['text']
+        else:
+            self.clear_reminder_notice()
+
     def observe(self,event):
         enabled,store,account=self._stats_snapshot
         if enabled and store is not None:
@@ -860,11 +998,13 @@ class DesktopFeatures:
 
     def pending_plan(self):
         if not self.plan.enabled:return None
+        if not self.plan_account_allowed():return None
         skipped=set(self.completed_plans)
         for _ in range(16):
             candidate=self.plan.next(completed=skipped)
             if not candidate:return None
-            when,entry=candidate;rules=self.plan.rules_for(entry)
+            when,entry=candidate
+            rules = {} if self.plan.mode == "once" and self.plan.once_lobby else self.plan.rules_for(entry)
             if rules.get('rest') or ('times' in rules and not rules['times'] and self.app.badminton_mode() != 'court'):skipped.add(when.isoformat());continue
             return candidate
         return None
@@ -902,10 +1042,40 @@ class DesktopFeatures:
     def current_time():
         return now()
 
-    def record_task(self,day,state):
-        if self.stats_enabled.get():
-            import time
-            self.get_store().task(getattr(self.app.client,"account",""),day,state,mode=self.app.task_mode,wait_seconds=time.monotonic()-self.app.task_started if state=="success" else None)
+    def record_task(self, day, state, *, owner=None, mode=None, slot=None):
+        if not self.stats_enabled.get():
+            return
+        try:
+            account = getattr(self.app.client if owner is None else owner, "account", "")
+            wait = (time.monotonic() - self.app.task_started
+                    if state == "success" and mode is None else None)
+            submission = ''
+            if slot is not None:
+                fields = (getattr(slot, 'stadium_id', ''), getattr(slot, 'venue_id', ''),
+                          getattr(slot, 'area_id', '') or getattr(slot, 'column_id', ''), getattr(slot, 'time', ''))
+                if not all(isinstance(value, (str, int)) and str(value) for value in fields):
+                    return
+                submission = json.dumps([str(value) for value in fields], separators=(',', ':'))
+            self.get_store().task(account, day, state, mode=mode or self.app.task_mode, wait_seconds=wait,
+                                  submission=submission)
+        except Exception:
+            # Optional reporting cannot interrupt booking completion or its notices.
+            import logging
+            logging.getLogger('fitness').debug('未能记录预约任务统计')
+
+    def record_uncertain_submission(self, client, slot):
+        self.record_pending_submissions(client, slot.date)
+
+    def record_pending_submissions(self, client, day, *, mode=None):
+        if not self.stats_enabled.get():return
+        try:
+            path = getattr(client, 'state_path', None)
+            account = getattr(client, 'account', None)
+            if isinstance(path, (str, os.PathLike)) and isinstance(account, str) and account:
+                self.get_store().pending(account, day, path, mode or self.app.task_mode)
+        except Exception:
+            import logging
+            logging.getLogger('fitness').debug('未能排队读取待核对订单的统计状态')
 
     def roll_dates(self):
         if self.app.task_mode == "scheduled":return
@@ -930,6 +1100,10 @@ class DesktopFeatures:
         while not self._renewed_reminder_sessions.empty():
             previous,renewed=self._renewed_reminder_sessions.get_nowait()
             if not app._closing and self._reminder_session is previous:self._reminder_session=renewed
+        try:
+            self.tick_reminders()
+        except Exception:
+            self.reminders.status='入场提醒暂不可用；预约任务继续运行'
         self.expire_plans()
         self.pause_order_display()
         self.sync_runtime()
@@ -968,7 +1142,14 @@ class DesktopFeatures:
             progress=app.monitor_progress(generation,client,app.cancel_event)
             app.work(lambda:self.validate_client(client,progress=progress),validated)
         tasks = getattr(app, "booking_queue", None)
-        if self.plan.enabled and not (tasks and tasks.occupied) and not app.monitoring and not app.busy and not app.submitting and app.client:
+        if self.plan.enabled and not self.plan_account_allowed():
+            self.plan.enabled = False
+            self.plan.authorized_at = None
+            self.plan_status.set('账号已变化，计划已暂停，请重新确认并启用')
+            try:self.app.persist()
+            except (OSError, ValueError):pass
+        if (self.plan.enabled and not (tasks and tasks.occupied) and not app.monitoring
+                and not app.busy and not app.submitting and not getattr(app, 'login_process', None) and app.client):
             from scheduling import court_key, format_court
             current_court = getattr(app.client, "court", None)
             court_mismatch = bool(self.plan.court and current_court and court_key(self.plan.court) != court_key(current_court))

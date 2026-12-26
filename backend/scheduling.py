@@ -73,7 +73,11 @@ class Plan:
                            for day, rule in data.get("exceptions", {}).items()}
         self.weekly_priority = data.get("weekly_priority")
         self.weekly_rules = dict(data.get("weekly_rules", {}))
+        # Once-mode forms use the lobby. Retain explicit date rules from old
+        # once-only plans, while repairing old once plans carrying weekly data.
+        self.once_lobby = bool(data.get("once_lobby", self.mode == "once" and self.weekly_rules))
         self.authorized_at=data.get('authorized_at')
+        self.account = data.get("account", "")
         self.court = plan_court_info(data.get("court"))
 
     def rules_for(self, entry):
@@ -127,9 +131,31 @@ class Plan:
 
     def next(self, moment=None, completed=()):
         moment = moment or now()
-        candidates=self.occurrences(moment-timedelta(days=1),days=8) if self.mode=='weekly' else self.occurrences(moment)
+        completed = set(completed)
+        candidates = self.occurrences(moment) if self.mode != 'weekly' else []
         if self.mode=='weekly':
             hour,minute=map(int,self.open_time.split(':'))
+            # Find each recurring weekday directly. A fixed seven-day window
+            # loses next week's sole occurrence after today's trigger passes.
+            first_entry = moment.date() + timedelta(days=self.entry_offset)
+            for weekday in range(7):
+                weekly_rule = self.weekly_rules.get(str(weekday), {})
+                if weekly_rule.get('rest', weekday not in self.weekdays):
+                    continue
+                day = first_entry + timedelta(days=(weekday - first_entry.weekday()) % 7)
+                # Every skipped future week must have a finite completion or
+                # date exception, so this also terminates for sparse plans.
+                for _ in range(len(completed) + len(self.exceptions) + 2):
+                    entry = day.isoformat()
+                    rules = self.rules_for(entry)
+                    operation = day - timedelta(days=self.entry_offset)
+                    when = datetime.combine(operation, datetime.min.time(), BEIJING).replace(hour=hour, minute=minute)
+                    if (not rules.get('rest', weekday not in self.weekdays)
+                            and when.isoformat() not in completed
+                            and moment < self.trigger_end(when)):
+                        candidates.append((when, entry))
+                        break
+                    day += timedelta(days=7)
             for entry in self.exceptions:
                 try:
                     day=datetime.fromisoformat(entry).date()

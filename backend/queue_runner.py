@@ -137,6 +137,7 @@ class QueueRunner:
         renewed = False
         failure_stage = ''
         last_rejection = ''
+        statistics_slot = None
         began = time.perf_counter()
         sport = {'2':'乒乓球','3':'羽毛球','8':'健身房','9':'网球'}.get(str(task.get('court', {}).get('category_id')), '其他')
         task = deepcopy(task)
@@ -157,7 +158,7 @@ class QueueRunner:
                     ','.join(task.get('times', ())) or '按场地筛选')
 
         def perform():
-            nonlocal test_token, validated, renewed, failure_stage, last_rejection
+            nonlocal test_token, validated, renewed, failure_stage, last_rejection, statistics_slot
             # Share authentication, HTTP lock and durable ledger. use_court clears
             # rotation in place, so detach that mutable field before calling it.
             client = copy(owner)
@@ -304,6 +305,7 @@ class QueueRunner:
             check()
             attempted = set()
             while slot is not None:
+                statistics_slot = slot
                 attempted.add(slot.key)
                 guard = SubmissionGuard(event, slot, (), policy)
                 if test_minutes is not None:
@@ -360,7 +362,7 @@ class QueueRunner:
                         return UNKNOWN
                     raise
 
-        def report(status, message, *, keep_validation=False):
+        def report(status, message, *, keep_validation=False, confirmed=False):
             if status in ('retry', 'failed') and failure_stage == 'submit' and message != '本次任务已停止或到期':
                 message = '提交预约失败，' + message
             elif status in ('retry', 'failed') and failure_stage == 'query' and last_rejection:
@@ -391,6 +393,17 @@ class QueueRunner:
                 logger.info("队列任务等待重试 title=%s date=%s reason=%s", title, task["date"], message)
             else:
                 logger.warning("队列任务结束 status=%s title=%s date=%s reason=%s", status, title, task["date"], message)
+            if status in ("unknown", "success"):
+                # The booking and any test cancellation are already journalled.
+                # A statistics failure must never interrupt queue completion.
+                try:
+                    if status == "unknown" and not confirmed and statistics_slot is None:
+                        app.features.record_pending_submissions(owner, task["date"], mode="queue")
+                    else:
+                        app.features.record_task(task["date"], "success" if confirmed else status,
+                                                 owner=owner, mode="queue", slot=statistics_slot)
+                except Exception:
+                    logger.debug("未能记录队列任务统计")
             done(status, message)
 
         def finish(result, error):
@@ -410,7 +423,7 @@ class QueueRunner:
             else:
                 if test_minutes is not None:
                     if not app.register_test_success(owner, result, test_minutes, test_token):
-                        report("unknown", "预约已成功，自动取消登记失败，请立即核对并手动取消")
+                        report("unknown", "预约已成功，自动取消登记失败，请立即核对并手动取消", confirmed=True)
                         return
                 try:
                     app.features.notify_success(result, account=owner.account)
