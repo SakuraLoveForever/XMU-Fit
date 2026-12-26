@@ -848,6 +848,7 @@ class App(tk.Tk):
         self._monitor_session_generation = None
         self._preflight_armed_day=None
         self._preflight_done_day=None
+        self._keepalive_done_day=None
         scheduled = self.task_mode == "scheduled"
         entry = context.get("entry") or self.date.get()
         self.scheduled_rule = context.get("rules") if scheduled else None
@@ -988,10 +989,48 @@ class App(tk.Tk):
                 self.initializing = True
                 initialize()
                 return True
+        keepalive_ready = (
+            not preparing
+            and type(self.client) is Booking
+            and getattr(self, "_preflight_done_day", None) == day
+            and getattr(self, "_keepalive_done_day", None) != day
+        )
+        if keepalive_ready and 2 < seconds <= 6 and not self.busy:
+            self._keepalive_done_day = day
+            client, generation = self.client, self.generation
+            court = dict(getattr(client, "court", None) or {})
+            budget = round(max(0.5, min(2.0, (seconds - 2.0) / 2)), 2)
+            timeout = (min(1.5, budget), budget)
+            def ping():
+                if court.get("stadium_id") and court.get("venue_id") and court.get("category_id"):
+                    config = client.api.get_venue_config(
+                        int(court["stadium_id"]), int(court["venue_id"]), int(court["category_id"]), timeout=timeout
+                    )
+                    info = config.get("data", {}).get("info", {}) if isinstance(config, dict) else {}
+                    if isinstance(config, dict) and config.get("status") == 1 and isinstance(info, dict):
+                        client._remember_behavior(info)
+            def pinged(_result, error):
+                if error:
+                    logger.debug("开抢前保活跳过（非致命）", exc_info=False)
+                if generation == self.generation and self.monitoring:
+                    if not self.wait_for_monitor_start(callback):
+                        callback()
+            if self.timer:
+                self.after_cancel(self.timer)
+                self.timer = None
+            self.status.set(f"等待北京时间 {self.monitor_start_var.get()} 开始预约，可随时停止")
+            if self.work(ping, pinged) is not False:
+                return True
+            self._keepalive_done_day = None
         self.status.set(f"等待北京时间 {self.monitor_start_var.get()} 开始预约，可随时停止")
         if self.timer:
             self.after_cancel(self.timer)
-        delay = seconds - 60 if ready and seconds > 60 else seconds
+        if ready and seconds > 60:
+            delay = seconds - 60
+        elif keepalive_ready and seconds > 6:
+            delay = seconds - 6
+        else:
+            delay = seconds
         self.timer = self.after(max(1, min(30000, int(delay * 1000))), callback)
         return True
 
@@ -1268,7 +1307,7 @@ class App(tk.Tk):
             if type(self.client) is Booking:
                 use_order = not (self.scheduled_rule and self.scheduled_rule.get("explicit_priority"))
                 target = self.features.policy.choose(self.slots, day, times, priority, use_order=use_order)
-                if self.badminton_mode() == "time" and target is not None and len(times) > 1 and not (use_order and self.features.policy.ordered):
+                if self.badminton_mode() == "time" and target is not None and len(times) > 1 and not (use_order and target.time in self.features.policy.ordered):
                     from policies import prefer_roomier
                     pool = getattr(self.client, '_candidate_slots', ()) or self.slots
                     better = prefer_roomier(self.features.policy, self.slots, pool, day, times, priority, target)
@@ -1278,6 +1317,14 @@ class App(tk.Tk):
             else:
                 target = Selection(times, priority).candidate(self.slots, day)
             if target:
+                if (type(self.client) is Booking and hasattr(self.client, "_query_at")
+                        and time.monotonic() - self.client._query_at > 5):
+                    logger.info("场次快照已过期，立即重新查询后预约 date=%s age_s=%.1f",
+                                day, time.monotonic() - self.client._query_at)
+                    if self.pending:
+                        self.send_notices()
+                    self.poll()
+                    return
                 if multi:
                     self._tried_slots.add((day,target.time))
                 else:
@@ -1305,7 +1352,7 @@ class App(tk.Tk):
             else:
                 self.status.set("所选日期已完成或已停止，请核对官方预约记录")
         else:
-            fast = (self.task_mode == "scheduled" and self.badminton_mode() == "time"
+            fast = (self.task_mode in ("scheduled", "monitor") and self.badminton_mode() == "time"
                     and getattr(self, "_scheduled_fast_retry", False))
             self._scheduled_fast_retry = False
             delay_ms = 250 if fast else self.poll_seconds * 1000
@@ -1407,7 +1454,7 @@ class App(tk.Tk):
                 elif isinstance(error, RetryLater):
                     from booking import CapacityFull
                     self._round_outcomes[slot.date] = "预约尝试暂时失败"
-                    if self.task_mode == "scheduled" and self.badminton_mode() == "time" and isinstance(error, CapacityFull):
+                    if self.task_mode in ("scheduled", "monitor") and self.badminton_mode() == "time" and isinstance(error, CapacityFull):
                         self._scheduled_fast_retry = True
                     if getattr(booking_client,"multi",False) is not True:self.attempted_dates.add(slot.date)
                     self.advance(generation)

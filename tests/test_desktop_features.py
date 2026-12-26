@@ -26,6 +26,16 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(rule.allows(slot(),moment))
         self.assertTrue(rule.allows(slot(day="2026-12-19"),moment))
 
+    def test_unrelated_ordered_slots_fall_back_to_priority(self):
+        slots = [slot(time="09:00-10:00"), slot(time="15:00-16:00"), slot(time="20:00-21:00")]
+        rule = SlotPolicy(["19:30-21:00", "18:00-19:30"], cutoff_minutes=5)
+        moment = datetime(2026, 12, 18, 7, 0, tzinfo=BEIJING)
+        times = {s.time for s in slots}
+        self.assertEqual(rule.choose(slots, "2026-12-18", times, "latest", moment=moment).time, "20:00-21:00")
+        self.assertEqual(rule.choose(slots, "2026-12-18", times, "earliest", moment=moment).time, "09:00-10:00")
+        rule_partial = SlotPolicy(["19:30-21:00", "15:00-16:00"], cutoff_minutes=5)
+        self.assertEqual(rule_partial.choose(slots, "2026-12-18", times, "latest", moment=moment).time, "15:00-16:00")
+
     def test_stop_restart_cannot_revive_old_guard(self):
         versions={};event=threading.Event();stopped=set()
         guard=SubmissionGuard(event,slot(),stopped,SlotPolicy(),clock=lambda:datetime(2026,12,17,tzinfo=BEIJING),day_versions=versions)
@@ -210,6 +220,24 @@ class DesktopFlowTests(unittest.TestCase):
             self.assertEqual(self.app.features._default_once_time(), '2026-12-24T07:00')
         with patch('desktop_features.now', return_value=datetime(2026, 12, 24, 12, 30, tzinfo=BEIJING)):
             self.assertEqual(self.app.features._default_once_time(), '2026-12-25T07:00')
+
+    def test_roll_dates_preserves_tomorrow_first_and_skips_redundant_snapshot(self):
+        from unittest.mock import patch
+        self.app.task_mode = 'monitor'
+        self.app.both_days.set(True)
+        self.app.features.continuous.set(True)
+        self.app.features.tomorrow_first.set(True)
+        self.app.target_dates = ['2026-12-27', '2026-12-26']
+        with patch('desktop_features.now', return_value=datetime(2026, 12, 26, 7, 0, tzinfo=BEIJING)), \
+                patch.object(self.app.features, 'snapshot') as snapshot:
+            self.app.features.roll_dates()
+        self.assertEqual(self.app.target_dates, ['2026-12-27', '2026-12-26'])
+        snapshot.assert_not_called()
+        with patch('desktop_features.now', return_value=datetime(2026, 12, 27, 0, 1, tzinfo=BEIJING)), \
+                patch.object(self.app.features, 'snapshot') as snapshot:
+            self.app.features.roll_dates()
+        self.assertEqual(self.app.target_dates, ['2026-12-28', '2026-12-27'])
+        snapshot.assert_called_once()
 
 
 if __name__=="__main__":unittest.main()

@@ -40,7 +40,9 @@ class SlotPolicy:
                       and s.remaining > 0 and self.allows(s, moment)]
         if use_order and self.ordered:
             rank = {value: i for i, value in enumerate(self.ordered)}
-            return min(candidates, key=lambda s: (rank.get(s.time, len(rank)), s.time), default=None)
+            ranked = [s for s in candidates if s.time in rank]
+            if ranked:
+                return min(ranked, key=lambda s: (rank[s.time], s.time))
         return (min if priority == "earliest" else max)(candidates, key=lambda s: s.time, default=None)
 
 

@@ -422,7 +422,7 @@ class XdtyApi:
         """获取 AJ-Captcha 行为验证挑战（点选文字或滑块拼图）。"""
         referer = f"{self.client.base_url}/view/stadium/confirm.html"
         resp = self.client.post("public/index.php/index/Captcha/get", data={},
-                                referer=referer, timeout=(3, 8))
+                                referer=referer, timeout=(3, 15))
         return _read_json(resp)
 
     def verify_behavior_captcha(self, captcha_type: str, challenge_token: str, point_json: str) -> Dict[str, Any]:
@@ -431,7 +431,7 @@ class XdtyApi:
         return _read_json(self.client.post(
             "public/index.php/index/Captcha/check",
             data={"captchaType": captcha_type, "challengeToken": challenge_token, "pointJson": point_json},
-            referer=referer, timeout=(3, 10),
+            referer=referer, timeout=(3, 15),
         ))
 
     def add_order(

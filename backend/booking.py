@@ -478,6 +478,14 @@ class Booking:
                 raise
             except Exception:
                 logger.debug('场馆资格准备暂不可用', exc_info=True)
+        if not query_only and self._cached_behavior_kind():
+            try:
+                import behavior_captcha
+                from cryptography.hazmat.primitives import padding
+                from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+                _ = (behavior_captcha, padding, Cipher, algorithms, modes)
+            except Exception:
+                pass
 
     def _validate_local_slot(self, slot, *, prepared=False):
         if (not prepared and hasattr(self, '_query_at') and (time.monotonic() - self._query_at > 5

@@ -103,6 +103,83 @@ class DailyOpeningTests(unittest.TestCase):
         clock.return_value = datetime.fromisoformat('2026-12-19T07:00:00+08:00')
         self.assertFalse(guard.is_set())
 
+    def test_monitor_mode_preopen_keepalive_refreshes_behavior_cache(self):
+        import tempfile
+        from pathlib import Path
+        from booking import Booking
+        with tempfile.TemporaryDirectory() as tmp:
+            booking = Booking('sid-1', 'uid-1', state_path=Path(tmp) / 'orders.sqlite3', multi=True)
+            booking.use_court(dict(
+                stadium_id='13', venue_id='11', category_id='3', area_id='29',
+                user_range='[29,30]', stadium_name='翔安校区羽毛球场', project_name='羽毛球',
+                campus='翔安', name='01', badminton_mode='time',
+            ))
+            booking.api.get_venue_config = Mock(return_value=dict(
+                status=1, data=dict(info=dict(behavior_captcha=True, behavior_captcha_type='clickWord'))
+            ))
+            self.app.client = booking
+            self.app.monitoring = True
+            self.app._preflight_done_day = '2026-12-18'
+            self.app._keepalive_done_day = None
+            self.now.return_value = datetime.fromisoformat('2026-12-18T06:59:55+08:00')
+            fixture.WindowTests.sync_worker(self)
+            cb = Mock()
+            self.assertTrue(self.app.wait_for_monitor_start(cb))
+            booking.api.get_venue_config.assert_called_once()
+            self.assertEqual(booking._cached_behavior_kind(), 'clickWord')
+            self.assertEqual(self.app._keepalive_done_day, '2026-12-18')
+
+    def test_stale_snapshot_handoff_repolls_immediately_and_monitor_fast_retries_full(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from dataclasses import replace
+        from booking import Booking, CapacityFull
+        from policies import SlotPolicy
+        with tempfile.TemporaryDirectory() as tmp:
+            booking = Booking('sid-1', 'uid-1', state_path=Path(tmp) / 'orders.sqlite3', multi=True)
+            booking.use_court(dict(
+                stadium_id='13', venue_id='11', category_id='3', area_id='29',
+                user_range='[29,30,41,42]', stadium_name='翔安校区羽毛球场', project_name='羽毛球',
+                campus='翔安', name='01', badminton_mode='time',
+            ))
+            self.app.client = booking
+            self.app.monitoring = True
+            self.app.task_mode = 'monitor'
+            self.app.target_dates = ['2026-12-27']
+            self.app.selection.times = {'19:00-20:00', '20:00-21:00'}
+            self.app.selection.priority = 'latest'
+            self.app.features.shared_times.set(True)
+            self.app.features.policy = SlotPolicy(['19:30-21:00'], cutoff_minutes=5)
+            self.now.return_value = datetime.fromisoformat('2026-12-26T07:00:17+08:00')
+            s_early = replace(fixture.slot(date='2026-12-27', time='19:00-20:00', remaining=1), column_id='29')
+            s_late = replace(fixture.slot(date='2026-12-27', time='20:00-21:00', remaining=1), column_id='30')
+            self.app.slots = [s_early, s_late]
+            booking._candidate_slots = (
+                s_early,
+                replace(s_early, column_id='41'),
+                replace(s_early, column_id='42'),
+                s_late,
+            )
+            # 1) Stale _query_at (>5s) triggers immediate poll() instead of submitting stale court.
+            booking._query_at = time.monotonic() - 10
+            with patch.object(self.app, 'poll') as poll, patch.object(self.app, 'automatic') as automatic:
+                self.app.advance(self.app.generation)
+            poll.assert_called_once()
+            automatic.assert_not_called()
+            # 2) Fresh _query_at picks roomier 19:00-20:00 (3 free courts vs 1) despite unrelated gym ordered list.
+            booking._query_at = time.monotonic()
+            with patch.object(self.app, 'automatic') as automatic:
+                self.app.advance(self.app.generation)
+            automatic.assert_called_once()
+            self.assertEqual(automatic.call_args.args[0].time, '19:00-20:00')
+            # 3) Monitor mode CapacityFull in badminton time mode schedules 250ms fast retry.
+            self.app.attempted_dates = {'2026-12-27'}
+            self.app._scheduled_fast_retry = True
+            with patch.object(self.app, 'after', return_value='fast-timer') as after:
+                self.app.advance(self.app.generation)
+            after.assert_called_once_with(250, self.app.poll)
+
 
 class ExpectedWorkerOutcomeTests(unittest.TestCase):
     def test_cancel_and_retry_keep_callback_errors_without_exception_logs(self):

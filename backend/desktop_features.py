@@ -912,6 +912,10 @@ class DesktopFeatures:
         if not self.continuous.get() or not self.app.both_days.get():return
         today=now().date()
         new=[today.isoformat(),(today+timedelta(days=1)).isoformat()]
+        if self.tomorrow_first.get():
+            new.reverse()
+        if list(self.app.target_dates) == new:
+            return
         for day in new:
             if day not in self.app.target_dates:self.record_task(day,"waiting")
         self.app.target_dates=new
@@ -1061,7 +1065,10 @@ class DesktopFeatures:
                     court = getattr(client, 'court', None) or {}
                     def ping():
                         if court.get('stadium_id') and court.get('venue_id') and court.get('category_id'):
-                            client.api.get_venue_config(int(court['stadium_id']), int(court['venue_id']), int(court['category_id']), timeout=timeout)
+                            config = client.api.get_venue_config(int(court['stadium_id']), int(court['venue_id']), int(court['category_id']), timeout=timeout)
+                            info = config.get('data', {}).get('info', {}) if isinstance(config, dict) else {}
+                            if isinstance(config, dict) and config.get('status') == 1 and isinstance(info, dict):
+                                client._remember_behavior(info)
                     def pinged(_result, error):
                         if error:
                             import logging

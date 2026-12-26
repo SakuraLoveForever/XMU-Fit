@@ -143,13 +143,13 @@ class BehaviorApiTests(unittest.TestCase):
         self.assertEqual(call.args[0], "public/index.php/index/Captcha/get")
         self.assertEqual(call.kwargs["data"], {})
         self.assertTrue(call.kwargs["referer"].endswith("/view/stadium/confirm.html"))
-        self.assertEqual(call.kwargs["timeout"], (3, 8))
+        self.assertEqual(call.kwargs["timeout"], (3, 15))
 
         self.assertEqual(api.verify_behavior_captcha("clickWord", "token-1", "encrypted")["data"]["captchaVerification"], "proof-1")
         call = client.post.call_args
         self.assertEqual(call.args[0], "public/index.php/index/Captcha/check")
         self.assertEqual(call.kwargs["data"], dict(captchaType="clickWord", challengeToken="token-1", pointJson="encrypted"))
-        self.assertEqual(call.kwargs["timeout"], (3, 10))
+        self.assertEqual(call.kwargs["timeout"], (3, 15))
 
         common = dict(stadium_id=16, venue_id=14, stadium_name="爱秋", project_name="健身",
                       area_name="健身房", date="2099-01-01", week="4", week_msg="周四",
