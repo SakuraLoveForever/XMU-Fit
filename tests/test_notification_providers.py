@@ -117,11 +117,15 @@ class HubProviderTests(unittest.TestCase):
                                  email_sender=self.email,serverchan_sender=self.server)
         self.addCleanup(self.hub.close)
     def drain(self):
-        for _ in range(200):
+        deadline=time.monotonic()+10.0
+        while time.monotonic()<deadline:
             time.sleep(.01)
-            if not self.hub._intake.unfinished_tasks and not self.hub._workers:
+            with self.hub._lock:workers=list(self.hub._workers.values())
+            if not self.hub._intake.unfinished_tasks and not self.hub._outbox_busy and not workers:
                 time.sleep(.12)
-                if not self.hub._workers:return
+                with self.hub._lock:again=list(self.hub._workers.values())
+                if not self.hub._intake.unfinished_tasks and not self.hub._outbox_busy and not again:return
+            for _,t in workers:t.join(.02)
         self.fail('provider did not finish')
     def enable(self):self.hub.configure(email=True,serverchan=True,smtp=SMTP,sendkey=KEY)
     def test_old_config_defaults_closed_and_snapshot_has_no_secrets(self):
@@ -266,8 +270,8 @@ class HubProviderTests(unittest.TestCase):
         categories=deepcopy(self.hub.categories);categories['preflight_failed']['windows']=True
         self.hub.configure(windows=True,categories=categories)
         self.assertEqual(self.hub.emit('preflight_failed','fixture','2099-01-01','提醒','正文',event_id='native',expires_at=1010),1)
-        for _ in range(100):
-            if not self.hub._windows_requests.empty():break
+        deadline=time.monotonic()+10.0
+        while self.hub._windows_requests.empty() and time.monotonic()<deadline:
             time.sleep(.01)
         self.assertFalse(self.hub._windows_requests.empty())
         self.now=1011;self.hub.dispatch_windows();self.drain()

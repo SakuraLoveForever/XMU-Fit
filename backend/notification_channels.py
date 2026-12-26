@@ -100,7 +100,7 @@ class NotificationHub:
         self._outbox=threading.Thread(target=self._outbox_loop,daemon=True,name='FitnessChannelOutbox');self._outbox.start()
     @contextmanager
     def _db(self):
-        db=sqlite3.connect(self.path,timeout=.1)
+        db=sqlite3.connect(self.path,timeout=2.0)
         try:
             with db:yield db
         finally:db.close()
