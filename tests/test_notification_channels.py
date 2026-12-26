@@ -10,7 +10,7 @@ class ChannelTests(unittest.TestCase):
   self.now=1000.;self.sender=Mock(return_value='accepted');self.provider=Mock(return_value=True)
   self.hub=NotificationHub(Path(self.tmp.name)/'out.sqlite3',windows_provider=self.provider,pushplus_sender=self.sender,clock=lambda:self.now,reminder_guard=lambda m,c:'allow',reminder_local_guard=lambda m,c:'allow')
  def tearDown(self):self.hub.close();self.root.stop();self.tmp.cleanup()
- def drain(self):
+ def drain(self,until=None):
   for _ in range(200):
    time.sleep(.01)
    self.hub.tick()
@@ -19,9 +19,9 @@ class ChannelTests(unittest.TestCase):
     time.sleep(.12)
     self.hub.tick()
     with self.hub._lock:again=list(self.hub._workers.values())
-    if not again:return
+    if not again and (until is None or until()):return
    for t in workers:t.join(.02)
-  self.fail('workers still running')
+  self.fail('notification queue did not reach the expected idle state')
  def metadata(self,day='2026-12-17'):
   return dict(account='a'*64,order_identity='b'*64,date=day,time='19:30-21:00')
  def enable(self,**kw):self.hub.configure(pushplus=True,windows=True,token='offline-token-marker',**kw)
@@ -171,10 +171,17 @@ class ChannelTests(unittest.TestCase):
   self.hub.configure(pushplus=True,windows=True,categories=categories)
   self.drain();self.sender.assert_called_once();self.provider.assert_called_once()
  def test_manual_retry_after_exhaustion_new_budget_audited(self):
-  self.enable();self.sender.return_value='retry';self.emit();self.drain()
-  for _ in range(4):self.now+=2000;self.drain()
+  def saved_retry(attempt):
+   rows=self.hub.history('pushplus')
+   return bool(rows) and rows[0][3:5]==('retry',attempt)
+  self.enable();self.sender.return_value='retry';self.emit()
+  self.drain(until=lambda:saved_retry(1))
+  # Keep the simulated clock fixed until this retry has actually completed.
+  # An idle gap can precede the outbox thread's next scheduling pass.
+  for attempt in range(2,6):
+   self.now+=2000;self.drain(until=lambda:saved_retry(attempt))
   self.assertEqual(self.sender.call_count,5)
-  self.assertEqual(self.hub.retry('pushplus'),1);self.drain();self.assertEqual(self.sender.call_count,6)
+  self.assertEqual(self.hub.retry('pushplus'),1);self.drain(until=lambda:saved_retry(1));self.assertEqual(self.sender.call_count,6)
   with self.hub._db() as db:self.assertEqual(db.execute('SELECT previous_attempts FROM channel_retry_audit').fetchone()[0],5)
  def test_history_limit_visible(self):
   self.enable();self.hub._seen={str(i) for i in range(1000)}

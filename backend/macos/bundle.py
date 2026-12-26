@@ -7,9 +7,10 @@ import sys
 
 from PIL import Image
 
-contents, work = map(Path, sys.argv[1:])
+root = Path(__file__).resolve().parents[2]
+contents, work = (Path(value).resolve() for value in sys.argv[1:])
 resources = contents / 'Resources'
-config = json.loads(Path('desktop/src-tauri/tauri.conf.json').read_text())
+config = json.loads((root / 'desktop/src-tauri/tauri.conf.json').read_text())
 with (contents / 'Info.plist').open('wb') as stream:
     plistlib.dump(dict(
         CFBundleName='XMU Fit', CFBundleDisplayName='XMU Fit',
@@ -18,7 +19,7 @@ with (contents / 'Info.plist').open('wb') as stream:
         CFBundlePackageType='APPL', CFBundleIconFile='Fitness.icns',
         LSMinimumSystemVersion='15.0', NSHighResolutionCapable=True,
     ), stream)
-Image.open('desktop/src-tauri/icon.png').save(resources / 'Fitness.icns')
+Image.open(root / 'desktop/src-tauri/icon.png').save(resources / 'Fitness.icns')
 
 
 # runpy loads the Tk application and QR login scripts as data. Have PyInstaller
@@ -26,14 +27,15 @@ Image.open('desktop/src-tauri/icon.png').save(resources / 'Fitness.icns')
 imports = []
 for name in ('app', 'login'):
     module = f'fitness_{name}'
-    (work / f'{module}.py').write_bytes(Path(f'backend/{name}.pyw').read_bytes())
-    imports.extend(['--hidden-import', module, '--add-data', f'backend/{name}.pyw:.'])
+    source = root / f'backend/{name}.pyw'
+    (work / f'{module}.py').write_bytes(source.read_bytes())
+    imports.extend(['--hidden-import', module, '--add-data', f'{source}:.'])
 subprocess.run([
     sys.executable, '-m', 'PyInstaller', '--onedir', '--name', 'controller',
     '--target-arch', 'arm64', '--distpath', str(work / 'dist'),
-    '--workpath', str(work / 'build'), '--specpath', str(Path.cwd()),
-    '--paths', str(work), '--paths', str(Path.cwd() / 'backend'),
+    '--workpath', str(work / 'build'), '--specpath', str(work),
+    '--paths', str(work), '--paths', str(root / 'backend'),
     '--collect-all', 'ddddocr', '--collect-all', 'cryptography', '--hidden-import', 'keyring.backends.macOS',
-    '--add-data', 'desktop/web:desktop/web', *imports, 'backend/macos/entry.py',
+    '--add-data', f'{root / "desktop/web"}:desktop/web', *imports, str(root / 'backend/macos/entry.py'),
 ], check=True)
 subprocess.run(['ditto', work / 'dist/controller', resources / 'backend'], check=True)

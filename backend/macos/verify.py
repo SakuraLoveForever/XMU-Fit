@@ -12,6 +12,11 @@ result = subprocess.run([backend, '--ocr-worker'], input=b'', stdout=subprocess.
                         timeout=45, check=True)
 assert result.stdout.strip() == b'ready', result.stdout
 print('OCR worker ready', flush=True)
+result = subprocess.run([backend, '--event-worker'], timeout=20, check=True,
+                        input=json.dumps(dict(hook='', secret='', text='offline verification', expires_at=0)),
+                        text=True, encoding='utf-8', stdout=subprocess.PIPE)
+assert result.stdout == 'expired', result.stdout
+print('Bundled event worker rejected expired notification without sending', flush=True)
 actions = [
     dict(action='runtime_save', values=dict(close_to_tray=True)),
     dict(action='window_close'), dict(action='app_activate'), dict(action='app_exit'),
