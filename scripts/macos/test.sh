@@ -12,7 +12,7 @@ trap 'rm -rf "$profile"' EXIT
 export LOCALAPPDATA="$profile"
 # These public tests use synthetic accounts, isolated stores and mocked APIs.
 # Windows native notification, tray and DPAPI tests stay in the Windows job.
-python tests/run.py \
+python -X faulthandler tests/run.py -v \
   test_captcha_solver test_behavior_captcha test_booking test_booking_limits \
   test_desktop_bridge test_runtime_macos test_platform_support test_macos_web test_local_web \
   test_event_notifications test_preflight_notifications \
