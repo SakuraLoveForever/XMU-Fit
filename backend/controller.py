@@ -261,21 +261,31 @@ class Bridge:
         except Exception:self.closed=True
         return self.closed
 
-    def snapshot(self):
+    def snapshot(self, *, include_logs=True):
         if self.closed:return {'closed':True}
         a,f=self.app,self.f
-        from diagnostics import read_logs, read_exceptions
-        all_log,success=read_logs()
-        from log_rows import parse_logs
-        log_texts = dict(all=all_log, success=success, error=read_exceptions())
-        # These inputs have already been redacted by diagnostics. Reuse display
-        # rows for unchanged sources instead of repeating parsing every snapshot.
-        cached_logs = getattr(self, '_log_rows_cache', {})
-        self._log_rows_cache = {
-            key: cached_logs[key] if key in cached_logs and cached_logs[key][0] == value
-            else (value, parse_logs(value)) for key, value in log_texts.items()
-        }
-        log_rows = {key: [dict(row) for row in cached[1]] for key, cached in self._log_rows_cache.items()}
+        logs_failed = False
+        log_texts = dict(all='', success='', error='')
+        log_rows = dict(all=[], success=[], error=[])
+        if include_logs:
+            try:
+                from diagnostics import read_logs, read_exceptions
+                all_log,success=read_logs()
+                from log_rows import parse_logs
+                log_texts = dict(all=all_log, success=success, error=read_exceptions())
+                # Reuse display rows for unchanged, already redacted sources.
+                cached_logs = getattr(self, '_log_rows_cache', {})
+                self._log_rows_cache = {
+                    key: cached_logs[key] if key in cached_logs and cached_logs[key][0] == value
+                    else (value, parse_logs(value)) for key, value in log_texts.items()
+                }
+                log_rows = {key: [dict(row) for row in cached[1]] for key, cached in self._log_rows_cache.items()}
+            except Exception:
+                # A diagnostic failure must not interrupt the UI/activation pipe.
+                self._log_rows_cache = {}
+                log_texts = dict(all='', success='', error='')
+                log_rows = dict(all=[], success=[], error=[])
+                logs_failed = True
         from scheduling import court_key
         from booking import DEFAULT_COURT
         court = a.client.court if hasattr(a.client,"court") and isinstance(a.client.court,dict) else DEFAULT_COURT
@@ -322,7 +332,7 @@ class Bridge:
             events=dict(f.event_notifier.settings),event_status=f.event_notifier.status,
             identity={'status':f.identity.status.get(),'remember_account':f.identity.remember.get(),'auto_login':f.identity.auto.get()})
         test_state=a.test_cancellations.snapshot(a.test_account())
-        return dict(test_processing=bool(a._test_processing),test_blocking=test_state.get('blocking',0),test_mode=a.test_mode,test_minutes=a.test_minutes,test_pending=test_state['pending'],test_status=test_state['status'] if test_state['pending'] else a._test_error,closed=False,offline=self.offline,status=a.status.get(),account=a.account.cget('text'),
+        state = dict(test_processing=bool(a._test_processing),test_blocking=test_state.get('blocking',0),test_mode=a.test_mode,test_minutes=a.test_minutes,test_pending=test_state['pending'],test_status=test_state['status'] if test_state['pending'] else a._test_error,closed=False,offline=self.offline,status=a.status.get(),account=a.account.cget('text'),
             has_session=a.client is not None,login_pending=bool(a.login_process),
             recent_order_limit=a.recent_order_limit,
             busy=a.busy,draining=a.draining,queued_action=a.queued_action,monitoring=a.monitoring,submitting=a.submitting,
@@ -339,6 +349,17 @@ class Bridge:
             notice=self.notice.active,
             reminder_notice=f.reminder_notice_for_view(),
             ui={'visible':self.visible,'page':self.page,'revision':self.revision})
+        if logs_failed:
+            state['error'] = '日志暂时不可用，请稍后重试'
+        return state
+
+    def error_snapshot(self, message):
+        try:
+            value = self.snapshot()
+        except Exception:
+            value = {}
+        value['error'] = message
+        return value
 
     def editable(self):
         a=self.app
@@ -728,11 +749,37 @@ class Bridge:
 
     def run(self):
         output=sys.stdout
+        binary_output=getattr(output, 'buffer', None)
         # OCR/upstream libraries may print. Reserve stdout exclusively for JSONL.
         sys.stdout=sys.stderr
+        def encode(value):
+            line = json.dumps(value,ensure_ascii=False)+'\n'
+            return line.encode('utf-8') if binary_output is not None else line
         def respond(value):
+            try:
+                line = encode(value)
+            except Exception:
+                # Serialize the same action result again without large logs.
+                # Never dispatch it twice or retry a partially written line.
+                try:
+                    self._log_rows_cache = {}
+                    reduced = dict(value, logs=dict(all='', success='', error=''),
+                        log_rows=dict(all=[], success=[], error=[]),
+                        error=value.get('error') or '本机状态暂时无法完整显示，请稍后重试')
+                    line = encode(reduced)
+                except Exception:
+                    if binary_output is not None:
+                        line = (b'{"closed":true}\n' if value.get('closed') else
+                                b'{"error":"\\u672c\\u673a\\u72b6\\u6001\\u6682\\u65f6\\u4e0d\\u53ef\\u7528"}\n')
+                    else:
+                        line = ('{"closed":true}\n' if value.get('closed') else
+                                '{"error":"本机状态暂时不可用，请稍后重试"}\n')
+            # All allocation/encoding above completes before touching the pipe.
+            if binary_output is not None:
+                binary_output.write(line);binary_output.flush()
+            else:
+                output.write(line);output.flush()
             if value.get('closed'):self.closed_sent=True
-            output.write(json.dumps(value,ensure_ascii=False)+'\n');output.flush()
         self.closed_sent=False
         if self.closed:
             respond({'closed':True,'error':'软件已运行，已请求恢复原窗口'});return
@@ -787,24 +834,29 @@ class Bridge:
                     self.app.after(20,tick)
                     return
             try:
+                try:
+                    if reply is None:
+                        if len(line)>65536:raise ValueError('请求过大')
+                        payload=json.loads(line)
+                    if reply is not None and isinstance(payload,dict) and payload.get("action")=="web_open":
+                        raise ValueError("打开本地网页仅适用于桌面版")
+                    if (reply is None and not self.visible and isinstance(payload,dict)
+                            and payload.get("action")=="snapshot"):
+                        value=self.snapshot(include_logs=False)
+                    elif isinstance(payload,dict) and payload.get("action")=="secret_reveal":
+                        value=self.reveal_secret(payload,browser=reply is not None)
+                    else:
+                        value=self.dispatch(payload)
+                except (ValueError,KeyError,TypeError,IndexError) as error:
+                    value=self.error_snapshot(str(error) if isinstance(error,ValueError) else '请求格式错误')
+                except Exception:
+                    value=self.error_snapshot('操作未完成，请检查状态与本地权限')
                 if reply is None:
-                    if len(line)>65536:raise ValueError('请求过大')
-                    payload=json.loads(line)
-                if reply is not None and isinstance(payload,dict) and payload.get("action")=="web_open":
-                    raise ValueError("打开本地网页仅适用于桌面版")
-                if isinstance(payload,dict) and payload.get("action")=="secret_reveal":
-                    value=self.reveal_secret(payload,browser=reply is not None)
+                    respond(value)
                 else:
-                    value=self.dispatch(payload)
-            except (ValueError,KeyError,TypeError,IndexError) as error:
-                value=self.snapshot();value['error']=str(error) if isinstance(error,ValueError) else '请求格式错误'
-            except Exception:
-                value=self.snapshot();value['error']='操作未完成，请检查状态与本地权限'
-            if reply is None:
-                respond(value)
-            else:
-                reply.set_result(value)
-            if not self.closed:self.app.after(20,tick)
+                    reply.set_result(value)
+            finally:
+                if not self.closed:self.app.after(20,tick)
         self.app.after(20,tick)
         if not self.offline:self.tasks.tick()
         try:
