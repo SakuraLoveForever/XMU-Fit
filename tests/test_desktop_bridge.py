@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 
 
@@ -122,7 +123,14 @@ b.run()
         self.request('settings_save',values={'shared_times':False})
 
     def test_03c_invalid_policy_is_atomic(self):
-        before=self.request('snapshot')
+        # The channel outbox publishes its initial queue counts asynchronously.
+        # Wait for that snapshot before comparing every setting across rejection.
+        deadline=time.monotonic()+5
+        while True:
+            before=self.request('snapshot')
+            statuses=before['settings']['channels']['status']
+            if statuses and all(value.endswith('；待发0 / 送达未知0 / 本轮耗尽0') for value in statuses.values()):break
+            if time.monotonic()>=deadline:self.fail('channel initial queue snapshot was not ready')
         state=self.request('settings_save',values={'cutoff':'invalid','continuous':True,'secret':'must-not-be-written'})
         self.assertIn('error',state)
         self.assertEqual(state['settings'],before['settings'])
