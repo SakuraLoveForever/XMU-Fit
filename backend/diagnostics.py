@@ -10,13 +10,18 @@ import os
 from pathlib import Path
 import platform
 import re
+import sys
 import threading
 import time
 from urllib.parse import quote, quote_plus, urlsplit, urlunsplit
 
 def application_version(root=None):
     """Read source-root or packaged runtime VERSION without trusting free text."""
-    root = Path(root) if root is not None else Path(__file__).resolve().parent.parent
+    if root is None:
+        root = (Path(sys._MEIPASS) if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS')
+                else Path(__file__).resolve().parent.parent)
+    else:
+        root = Path(root)
     try:
         value = (root / 'VERSION').read_text(encoding='utf-8-sig').strip()
         if re.fullmatch(r'\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,40})?', value):
@@ -137,7 +142,10 @@ def configure_logging(directory=None, *, max_bytes=1048576, backups=3):
         _exception_history = ExceptionHistoryHandler(folder / 'exceptions.json')
         _exception_history.setFormatter(handler.formatter)
         logger.addHandler(_exception_history)
-        logger.info('软件启动 version=%s Python=%s Windows=%s', VERSION, platform.python_version(), platform.release())
+        system = platform.system()
+        system_name = 'macOS' if system == 'Darwin' else system
+        system_version = (platform.mac_ver()[0] or 'unknown') if system == 'Darwin' else platform.release()
+        logger.info('软件启动 version=%s Python=%s %s=%s', VERSION, platform.python_version(), system_name, system_version)
         for package in ('requests', 'pillow', 'ddddocr', 'onnxruntime'):
             try:
                 logger.info('依赖 %s=%s', package, importlib.metadata.version(package))

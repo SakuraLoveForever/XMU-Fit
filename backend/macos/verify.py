@@ -1,7 +1,9 @@
 """Exercise the installed bundle, with synthetic data and no real account."""
 import json
+import importlib.metadata
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,15 @@ result = subprocess.run([backend, '--offline'], timeout=40, check=True,
                         text=True, encoding='utf-8', stdout=subprocess.PIPE)
 saved, hidden, reopened, closed = map(json.loads, result.stdout.splitlines())
 assert saved['offline'] and saved['runtime']['platform'] == 'darwin'
+with (contents / 'Info.plist').open('rb') as stream:
+    version = plistlib.load(stream)['CFBundleShortVersionString']
+system_version = subprocess.check_output(['sw_vers', '-productVersion'], text=True).strip()
+startup_log = saved['logs']['all']
+assert f'软件启动 version={version} Python=' in startup_log, startup_log
+assert f'macOS={system_version}' in startup_log and ' Windows=' not in startup_log, startup_log
+for package in ('requests', 'pillow', 'ddddocr', 'onnxruntime'):
+    assert f'依赖 {package}={importlib.metadata.version(package)}' in startup_log, startup_log
+print('Installed startup diagnostics verified:', version, 'macOS', system_version, 'four dependency versions', flush=True)
 assert not hidden['ui']['visible'], hidden['runtime']['status']
 assert reopened['ui']['visible'] and closed['closed']
 print('Menu bar registration, restore and exit passed', flush=True)

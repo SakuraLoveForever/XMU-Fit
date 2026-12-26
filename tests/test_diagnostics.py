@@ -33,6 +33,51 @@ class DiagnosticTests(unittest.TestCase):
         version.write_text('1.2.3\nuid=private', encoding='utf-8')
         self.assertEqual(diag.application_version(self.root), 'unknown')
 
+    def test_frozen_version_reads_bundled_file_and_never_uses_environment_as_proof(self):
+        with patch.object(diag.sys, 'frozen', True, create=True), \
+                patch.object(diag.sys, '_MEIPASS', str(self.root), create=True), \
+                patch.dict(os.environ, FITNESS_VERSION='9.9.9'):
+            self.assertEqual(diag.application_version(), 'unknown')
+            (self.root / 'VERSION').write_text('2.3.4\n', encoding='utf-8')
+            self.assertEqual(diag.application_version(), '2.3.4')
+            (self.root / 'VERSION').write_text('bad\nversion', encoding='utf-8')
+            self.assertEqual(diag.application_version(), 'unknown')
+
+    def test_macos_startup_reports_product_version_and_real_dependency_metadata(self):
+        versions = dict(requests='2.1.0', pillow='12.1.0', ddddocr='1.6.1', onnxruntime='1.2.0')
+        with patch.object(diag, 'VERSION', '2.3.4'), \
+                patch.object(diag.platform, 'system', return_value='Darwin'), \
+                patch.object(diag.platform, 'mac_ver', return_value=('27.3.1', (), 'arm64')), \
+                patch.object(diag.platform, 'release', return_value='26.3.0'), \
+                patch.object(diag.importlib.metadata, 'version', side_effect=versions.__getitem__):
+            diag.configure_logging(self.root)
+        text = diag.read_log()
+        self.assertIn('软件启动 version=2.3.4 Python=', text)
+        self.assertIn(' macOS=27.3.1', text)
+        self.assertNotIn('Windows=', text)
+        self.assertNotIn('26.3.0', text)
+        for package, version in versions.items():
+            self.assertIn(f'依赖 {package}={version}', text)
+
+    def test_windows_startup_preserves_release_label_and_missing_metadata_stays_unknown(self):
+        with patch.object(diag.platform, 'system', return_value='Windows'), \
+                patch.object(diag.platform, 'release', return_value='11'), \
+                patch.object(diag.importlib.metadata, 'version', side_effect=diag.importlib.metadata.PackageNotFoundError):
+            diag.configure_logging(self.root)
+        text = diag.read_log()
+        self.assertIn(' Windows=11', text)
+        self.assertNotIn('macOS=', text)
+        self.assertIn('依赖 requests 未安装', text)
+
+    def test_macos_missing_product_version_is_unknown_without_kernel_substitution(self):
+        with patch.object(diag.platform, 'system', return_value='Darwin'), \
+                patch.object(diag.platform, 'mac_ver', return_value=('', (), '')), \
+                patch.object(diag.platform, 'release', return_value='26.3.0'):
+            diag.configure_logging(self.root)
+        text = diag.read_log()
+        self.assertIn(' macOS=unknown', text)
+        self.assertNotIn('26.3.0', text)
+
     def test_millisecond_success_history_accepts_old_and_new_without_timing_duplicates(self):
         old = '2026-12-20 07:00:01 INFO 预约成功 date=2026-12-21 time=18:00-19:00'
         new = old.replace('07:00:01', '07:00:01.123')
