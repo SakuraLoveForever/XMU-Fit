@@ -1,6 +1,6 @@
 {
   "productName": "厦大体育预约",
-  "version": "1.1.25",
+  "version": "1.1.26",
   "identifier": "cn.xmufit.desktop",
   "build": { "frontendDist": "../dist" },
   "app": {

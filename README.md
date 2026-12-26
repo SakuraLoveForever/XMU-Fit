@@ -84,10 +84,10 @@ https://github.com/user-attachments/assets/fce3add4-5a06-440e-8f74-9d0c41ed2b73
 
 前往 [Latest Release](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest) 下载 Assets 中的安装包（内置 Python 运行时，开箱即用，无需配置环境）：
 
-| 平台 | 发行包（以 `v1.1.4` 为例） | 启动方式 |
+| 平台 | 发行包（以 `v1.1.26` 为例） | 启动方式 |
 | :--- | :--- | :--- |
-| **Windows 10 / 11 x64** | `XMU-Fit-v1.1.4-Windows-x64.zip` | 完整解压后双击 `Fitness.exe`（保持同目录 `runtime/` 完整；需 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)） |
-| **macOS 15+ Apple Silicon** | `XMU-Fit-v1.1.4-macOS-arm64.dmg` | 打开 DMG 拖入「应用程序」，详见 [macOS 安装说明](backend/macos/README.md) |
+| **Windows 10 / 11 x64** | `XMU-Fit-v1.1.26-Windows-x64.zip` | 完整解压后双击 `Fitness.exe`（保持同目录 `runtime/` 完整；需 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)） |
+| **macOS 15+ Apple Silicon（arm64）** | `XMU-Fit-v1.1.26-macOS-arm64.dmg` | 打开 DMG 拖入「应用程序」，使用临时签名、未经 Apple 公证，详见 [macOS 安装说明](backend/macos/README.md) |
 
 ### 2. 三步启用
 
@@ -273,8 +273,8 @@ bash scripts/macos/build.sh
 
 Download the latest release package from [GitHub Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest) (bundled Python runtime included):
 
-- **Windows 10/11 x64**: Extract `XMU-Fit-v1.1.4-Windows-x64.zip` completely and run `Fitness.exe` (keep `runtime/` alongside it; Microsoft Edge WebView2 required).
-- **macOS 15+ Apple Silicon**: Open `XMU-Fit-v1.1.4-macOS-arm64.dmg` and drag **XMU Fit.app** to Applications.
+- **Windows 10/11 x64**: Extract `XMU-Fit-v1.1.26-Windows-x64.zip` completely and run `Fitness.exe` (keep `runtime/` alongside it; Microsoft Edge WebView2 required).
+- **macOS 15+ Apple Silicon (arm64)**: Open `XMU-Fit-v1.1.26-macOS-arm64.dmg` and drag **XMU Fit.app** to Applications. The app uses an ad hoc signature and is not notarized by Apple. See the [Mac installation guide](backend/macos/README.md).
 
 Sign in via WeCom QR code or the built-in school auth window. Auto-booking on launch is enabled by default — turn it off in **Settings → Account & System** if you only want to browse availability. Use **退出程序** (Quit) to stop background tasks completely.
 

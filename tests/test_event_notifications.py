@@ -1,5 +1,5 @@
 import json
-from contextlib import closing
+from contextlib import closing,contextmanager
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -111,6 +111,79 @@ class EventNotificationTests(unittest.TestCase):
             self.service.emit('network_down','a','2026-12-17');self.assertTrue(started.wait(.5))
             self.service.configure(network_down=False);self.drain()
         proc.kill.assert_called_once();self.assertEqual(self.service.history()[0][2],'unknown')
+    def test_disable_commits_settings_before_process_exit_updates_state(self):
+        self.service.sender=None;self.enable('network_down')
+        started=threading.Event();release=threading.Event();saved=threading.Event()
+        proc=Mock();proc.returncode=1;proc.poll.return_value=None
+        database=self.service._db
+        @contextmanager
+        def observed_database():
+            try:
+                with database() as db:yield db
+            finally:
+                if threading.current_thread().name=='FitnessEventNotice':saved.set()
+        def communicate(*args,**kwargs):
+            started.set();release.wait(2);return b'unknown',b''
+        def kill():
+            release.set()
+            # Hold configure in kill until the worker has attempted its final
+            # database write, so the original transaction race is deterministic.
+            self.assertTrue(saved.wait(2),'worker did not save its final state')
+        proc.communicate.side_effect=communicate;proc.kill.side_effect=kill
+        with patch.object(self.service,'_db',observed_database),patch('event_notifications.subprocess.Popen',return_value=proc):
+            self.assertTrue(self.service.emit('network_down','a','2026-12-17'))
+            self.assertTrue(started.wait(2))
+            self.service.configure(network_down=False);self.drain()
+        proc.kill.assert_called_once();self.assertEqual(self.service.history()[0][2],'unknown')
+        self.enable('network_down')
+        self.assertFalse(self.service.emit('network_down','a','2026-12-17'))
+        self.service.close()
+        restarted=EventNotifier(self.path,sender=self.sender)
+        try:
+            self.assertEqual(restarted.history()[0][2],'unknown')
+            self.assertFalse(restarted.emit('network_down','a','2026-12-17'))
+        finally:restarted.close()
+        self.sender.assert_not_called()
+    def test_failed_settings_transaction_does_not_disable_or_kill(self):
+        self.enable('network_down')
+        proc=Mock();proc.poll.return_value=None
+        self.service._processes['inflight']=proc
+        self.service._worker_kinds['inflight']='network_down'
+        database=self.service._db
+        @contextmanager
+        def failed_commit():
+            with database() as db:
+                yield db
+                raise sqlite3.OperationalError('fixture commit failure')
+        with patch.object(self.service,'_db',failed_commit):
+            with self.assertRaises(sqlite3.OperationalError):self.service.configure(network_down=False)
+        self.assertTrue(self.service.settings['network_down'])
+        proc.kill.assert_not_called()
+        with database() as db:self.assertEqual(db.execute("SELECT enabled FROM event_settings WHERE kind='network_down'").fetchone(),(1,))
+        self.service._processes.clear();self.service._worker_kinds.clear()
+    def test_concurrent_settings_changes_keep_both_updates(self):
+        lock=threading.RLock();attempts=[threading.Event(),threading.Event()];errors=[]
+        class ObservedLock:
+            def __enter__(self):
+                name=threading.current_thread().name
+                if name in ('configure-0','configure-1'):attempts[int(name[-1])].set()
+                lock.acquire();return self
+            def __exit__(self,*args):lock.release()
+        self.service._lock=ObservedLock()
+        def configure(kind):
+            try:self.service.configure(**{kind:True})
+            except Exception as error:errors.append(error)
+        threads=[threading.Thread(target=configure,args=(kind,),name=f'configure-{index}')
+                 for index,kind in enumerate(('network_down','login_expired'))]
+        with lock:
+            for thread in threads:thread.start()
+            for attempted in attempts:self.assertTrue(attempted.wait(2),'configure did not reach its lock')
+        for thread in threads:
+            thread.join(2);self.assertFalse(thread.is_alive(),'configure deadlocked')
+        self.assertEqual(errors,[])
+        for kind in ('network_down','login_expired'):self.assertTrue(self.service.settings[kind])
+        with self.service._db() as db:
+            self.assertEqual(db.execute('SELECT kind FROM event_settings WHERE enabled=1 ORDER BY kind').fetchall(),[('login_expired',),('network_down',)])
     def test_real_tk_seven_switches_and_cleanup(self):
         import tkinter as tk
         from event_notifications_view import EventNotificationsView

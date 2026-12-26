@@ -69,9 +69,12 @@ class EventNotifier:
 
     def configure(self,**settings):
         if not self._available:raise OSError('异常通知存储不可用')
-        new=dict(self.settings);new.update({key:bool(value) for key,value in settings.items() if key in KINDS})
-        with self._lock,self._db() as db:
-            for kind,enabled in new.items():db.execute('INSERT OR REPLACE INTO event_settings VALUES (?,?)',(kind,int(enabled)))
+        with self._lock:
+            new=dict(self.settings);new.update({key:bool(value) for key,value in settings.items() if key in KINDS})
+            with self._db() as db:
+                for kind,enabled in new.items():db.execute('INSERT OR REPLACE INTO event_settings VALUES (?,?)',(kind,int(enabled)))
+            # Commit before exposing the new switches or waking a killed
+            # worker, whose final state uses a separate database connection.
             self.settings=new
             for identity,proc in self._processes.items():
                 if not new.get(self._worker_kinds.get(identity,''),False) and proc.poll() is None:
