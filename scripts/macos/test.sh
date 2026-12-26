@@ -16,6 +16,7 @@ python -X faulthandler - -v \
   test_captcha_solver test_behavior_captcha test_booking test_booking_limits \
   test_desktop_bridge test_runtime_macos test_platform_support test_macos_web test_local_web \
   test_event_notifications test_preflight_notifications \
+  test_captcha_guard_integration.CaptchaGuardIntegrationTests.test_pump_delivers_real_worker_completion_without_native_update \
   test_account_deadline test_plan_regressions test_reminder_runtime test_statistics_runtime \
   test_order_sync_optimization test_cancelled_rebooking test_cancelled_endpoint_cache \
   test_multi_ledger test_orders test_orders_detail_state test_order_display_priority \

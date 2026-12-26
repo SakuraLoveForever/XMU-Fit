@@ -1,6 +1,7 @@
 """Actual App.automatic + Booking.auto_book; only school API/model/clock replaced."""
 from datetime import datetime
 from pathlib import Path
+import _tkinter
 import threading
 import time
 import unittest
@@ -74,8 +75,21 @@ class CaptchaGuardIntegrationTests(unittest.TestCase):
 
     def pump(self,predicate,timeout=4):
         until=time.monotonic()+timeout
-        while not predicate() and time.monotonic()<until:self.app.update();time.sleep(.005)
+        # App._drain uses after() to deliver the real worker result on Tk's thread.
+        # Process one timer/idle event at a time so native macOS window events
+        # cannot trap update() before the timeout or predicate is checked again.
+        events=_tkinter.TIMER_EVENTS|_tkinter.IDLE_EVENTS|_tkinter.DONT_WAIT
+        while not predicate() and time.monotonic()<until:
+            self.app.tk.dooneevent(events)
+            time.sleep(.005)
         self.assertTrue(predicate(),self.app.status.get())
+
+    def test_pump_delivers_real_worker_completion_without_native_update(self):
+        done=Mock()
+        with patch.object(self.app,'update',side_effect=AssertionError('native update must not run')):
+            self.assertTrue(self.app.work(lambda:'synthetic-result',done))
+            self.pump(lambda:not self.app.busy)
+        done.assert_called_once_with('synthetic-result',None)
 
     def test_invalid_first_ocr_gets_fresh_image_and_succeeds(self):
         self.app.solver.solve.side_effect=['?','AB12']
