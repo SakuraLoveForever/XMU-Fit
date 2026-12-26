@@ -1,8 +1,8 @@
 {
-  "id": "v1.1.23",
+  "id": "v1.1.24",
   "enabled": true,
-  "version": "1.1.23",
-  "title": "发现新版本 v1.1.23",
-  "message": "本次更新\n\n更多改进请查看更新详情。",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.23"
+  "version": "1.1.24",
+  "title": "发现新版本 v1.1.24",
+  "message": "本次更新\n• 修复开启「持续监控 + 双日 + 明日优先」时，日期滚动逻辑覆盖明日优先顺序并每轮重复写盘的问题\n更多改进请查看更新详情。",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.24"
 }
