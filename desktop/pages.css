@@ -511,9 +511,8 @@
   font-family: Consolas, monospace;
   color: #d6c8ff;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 
