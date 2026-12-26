@@ -80,6 +80,8 @@ jobs:
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           cargo +1.100.1 build --locked --manifest-path desktop/src-tauri/Cargo.toml --release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.100.1 test --locked --manifest-path desktop/src-tauri/Cargo.toml --release
       - uses: actions/cache/save@v5
         if: steps.rust-cache.outputs.cache-hit != 'true'
         with:
@@ -156,6 +158,7 @@ jobs:
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           cargo +1.100.1 build --locked --manifest-path desktop/src-tauri/Cargo.toml --release
+          cargo +1.100.1 test --locked --manifest-path desktop/src-tauri/Cargo.toml --release
       - uses: actions/cache/save@v5
         if: steps.rust-cache.outputs.cache-hit != 'true'
         with:

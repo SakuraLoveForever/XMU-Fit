@@ -12,6 +12,43 @@ type Reply=Result<Value,String>;
 type Job=(Value,Option<mpsc::Sender<Reply>>);
 struct Link { tx:mpsc::Sender<Job>, verify:bool, skip:Arc<AtomicBool> }
 
+fn offline_backend_trace(_message: &str) {
+    #[cfg(target_os="macos")]
+    if env::var_os("FITNESS_WEB_TEST_DIR").is_some()
+        && env::var("FITNESS_OFFLINE_STORAGE").as_deref() == Ok("1") {
+        eprintln!("Fitness backend lifecycle: {_message}");
+    }
+}
+
+fn backend_output(stdout: impl std::io::Read + Send + 'static) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut output = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match output.read_line(&mut line) {
+                Ok(read) if read > 0 => if tx.send(line).is_err() { break; },
+                _ => break,
+            }
+        }
+    });
+    rx
+}
+
+fn exchange_backend_state(input: &mut impl Write, output: &mpsc::Receiver<String>, payload: &Value) -> Option<Value> {
+    let written = writeln!(input, "{}", payload).is_ok();
+    let line = if written {
+        output.recv().ok()?
+    } else {
+        // An external web/menu exit may leave its final closed state in stdout
+        // after stdin has closed. Bound this drain and accept only explicit exit.
+        offline_backend_trace("request pipe closed; checking final state");
+        output.recv_timeout(Duration::from_millis(500)).ok()?
+    };
+    let state: Value = serde_json::from_str(&line).ok()?;
+    if written || state["closed"] == true { Some(state) } else { None }
+}
+
 fn pct_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
@@ -189,8 +226,9 @@ fn serve(
                 continue 'backend;
             }
         };
+        offline_backend_trace(if quiet_restart { "restarted" } else { "started" });
         let mut input=child.stdin.take().unwrap();
-        let mut output=BufReader::new(child.stdout.take().unwrap());
+        let output=backend_output(child.stdout.take().unwrap());
         if started_at.map(|at| at.elapsed() > Duration::from_secs(60)).unwrap_or(true) {
             restarts = 0;
         }
@@ -207,11 +245,9 @@ fn serve(
                 return Ok(());
             }
         };
-        let mut line=String::new();
-        let received = writeln!(input,"{}",payload).is_ok()
-            && matches!(output.read_line(&mut line), Ok(read) if read > 0);
-        let state = if received { serde_json::from_str::<Value>(&line).ok() } else { None };
+        let state = exchange_backend_state(&mut input, &output, &payload);
         let Some(mut state) = state else {
+            offline_backend_trace("response unavailable");
             if let Some(tx)=reply { let _=tx.send(Ok(json!({"error":"本机服务异常退出，正在自动恢复"}))); }
             let _=child.kill();
             let _=child.wait();
@@ -224,6 +260,7 @@ fn serve(
             continue 'backend;
         };
         if state["closed"]==true {
+            offline_backend_trace("closed acknowledged; exiting desktop");
             if let Some(sp)=splash.take() { let _=sp.destroy(); }
             if let Some(tx)=reply {let _=tx.send(Ok(state));}
             drop(input);
@@ -405,4 +442,77 @@ fn main(){
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod backend_transport_tests {
+    use super::*;
+    use std::io::{self, Cursor};
+
+    struct ClosedInput;
+
+    impl Write for ClosedInput {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "fixture stdin closed"))
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn legacy_write_short_circuit_leaves_final_closed_unread() {
+        let mut input = ClosedInput;
+        let mut output = Cursor::new(b"{\"closed\":true}\n");
+        let mut line = String::new();
+        let received = writeln!(input, "snapshot").is_ok()
+            && matches!(output.read_line(&mut line), Ok(read) if read > 0);
+        assert!(!received);
+        assert!(line.is_empty());
+        output.read_line(&mut line).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["closed"], true);
+    }
+
+    #[test]
+    fn broken_stdin_accepts_explicit_final_closed() {
+        let output = backend_output(Cursor::new(b"{\"closed\":true}\n"));
+        let state = exchange_backend_state(&mut ClosedInput, &output, &json!({"action":"snapshot"}));
+        assert_eq!(state, Some(json!({"closed":true})));
+    }
+
+    #[test]
+    fn broken_stdin_does_not_accept_other_states_or_invalid_json() {
+        for line in ["{}", "{\"closed\":false}", "{\"closed\":\"true\"}", "null", "invalid"] {
+            let (tx, output) = mpsc::channel();
+            tx.send(line.to_owned()).unwrap();
+            assert!(exchange_backend_state(&mut ClosedInput, &output, &json!({"action":"snapshot"})).is_none());
+        }
+    }
+
+    #[test]
+    fn broken_stdin_without_final_output_is_bounded() {
+        let (_tx, output) = mpsc::channel();
+        let started = Instant::now();
+        assert!(exchange_backend_state(&mut ClosedInput, &output, &json!({"action":"snapshot"})).is_none());
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn normal_response_preserves_request_and_writes_it_once() {
+        let output = backend_output(Cursor::new(b"{\"ui\":{\"visible\":true}}\n"));
+        let payload = json!({"action":"snapshot"});
+        let mut input = Vec::new();
+        assert_eq!(exchange_backend_state(&mut input, &output, &payload), Some(json!({"ui":{"visible":true}})));
+        assert_eq!(String::from_utf8(input).unwrap(), format!("{payload}\n"));
+    }
+
+    #[test]
+    fn eof_without_closed_requests_existing_recovery() {
+        let output = backend_output(Cursor::new(b""));
+        assert!(exchange_backend_state(&mut Vec::new(), &output, &json!({"action":"snapshot"})).is_none());
+    }
+
+    #[test]
+    fn malformed_normal_response_requests_existing_recovery() {
+        let output = backend_output(Cursor::new(b"invalid\n"));
+        assert!(exchange_backend_state(&mut Vec::new(), &output, &json!({"action":"snapshot"})).is_none());
+    }
 }
