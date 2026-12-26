@@ -1,7 +1,6 @@
 """Actual App.automatic + Booking.auto_book; only school API/model/clock replaced."""
 from datetime import datetime
 from pathlib import Path
-import _tkinter
 import threading
 import time
 import unittest
@@ -78,9 +77,8 @@ class CaptchaGuardIntegrationTests(unittest.TestCase):
         # App._drain uses after() to deliver the real worker result on Tk's thread.
         # Process one timer/idle event at a time so native macOS window events
         # cannot trap update() before the timeout or predicate is checked again.
-        events=_tkinter.TIMER_EVENTS|_tkinter.IDLE_EVENTS|_tkinter.DONT_WAIT
         while not predicate() and time.monotonic()<until:
-            self.app.tk.dooneevent(events)
+            fixtures.pump_background_event(self.app)
             time.sleep(.005)
         self.assertTrue(predicate(),self.app.status.get())
 

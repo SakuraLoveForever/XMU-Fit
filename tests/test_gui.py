@@ -8,6 +8,7 @@ import unittest
 import tempfile
 import gc
 import os
+import _tkinter
 from unittest.mock import Mock, patch
 
 loader = importlib.machinery.SourceFileLoader("fitness_gui", str(Path(__file__).resolve().parents[1]/"backend"/"app.pyw"))
@@ -18,6 +19,11 @@ loader.exec_module(gui)
 
 def slot(time=gui.DEFAULT_TIME, date="2026-12-18", remaining=3):
     return gui.Slot(date, time, remaining, "42", "67", "健身房", "5", "周五", 0)
+
+
+def pump_background_event(app):
+    """Deliver one timer/idle callback without entering native window events."""
+    return app.tk.dooneevent(_tkinter.TIMER_EVENTS|_tkinter.IDLE_EVENTS|_tkinter.DONT_WAIT)
 
 
 def destroy_window(app):

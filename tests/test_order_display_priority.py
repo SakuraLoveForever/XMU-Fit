@@ -19,7 +19,7 @@ class OrderDisplayPriorityTests(unittest.TestCase):
     def pump(self, condition):
         end = time.monotonic() + 4
         while not condition() and time.monotonic() < end:
-            self.app.update()
+            fixture.pump_background_event(self.app)
             time.sleep(.01)
         self.assertTrue(condition())
 
@@ -63,7 +63,8 @@ class OrderDisplayPriorityTests(unittest.TestCase):
         self.assertIn(old, v.records)
         release.set()
         self.pump(finished.is_set)
-        a.update()
+        # Wait for App._drain to deliver the cancelled reader's real callback.
+        self.pump(lambda:not a.notice_busy)
         self.assertEqual(api.order_details.call_count, 1)
         a.client.reconcile_orders.assert_not_called()
         saver.assert_not_called()
