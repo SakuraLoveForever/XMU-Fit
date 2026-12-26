@@ -107,8 +107,10 @@ def windows():
     release = Path("release")
     packages = release / "packages"
     packages.mkdir(parents=True, exist_ok=True)
+    staging_root = Path(".publish")
+    staging_root.mkdir(exist_ok=True)
     dest = release / "Windows"
-    with tempfile.TemporaryDirectory(dir=release) as tmp:
+    with tempfile.TemporaryDirectory(dir=staging_root, prefix="stage-") as tmp:
         stage = Path(tmp) / "Windows"
         stage_windows(stage)
         package = Path(tmp) / f"XMU-Fit-v{version}-Windows-x64.zip"
