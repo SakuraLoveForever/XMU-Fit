@@ -145,6 +145,8 @@ https://github.com/user-attachments/assets/fce3add4-5a06-440e-8f74-9d0c41ed2b73
 
 <br />
 
+<p><strong>测试说明：以下两张截图中的预约仅用于功能测试，预约成功并截图后，均已手动取消。</strong></p>
+
 <a href="docs/images/queue-success.jpg"><img src="docs/images/queue-success.jpg" alt="多任务队列实测预约成功" /></a><br />
 <sub><strong>实机抢场成功回执（多任务队列依次命中翔安校区羽毛球场与健身房）</strong></sub>
 
