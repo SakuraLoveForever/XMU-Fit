@@ -150,7 +150,12 @@ https://github.com/user-attachments/assets/fce3add4-5a06-440e-8f74-9d0c41ed2b73
 
 <br />
 
-<sub>以上模块截图为最新版本实机渲染（离线模拟数据），末图为真实环境预约成功记录；点击任意图片可放大查看原图。</sub>
+<a href="docs/images/orders-success.png"><img src="docs/images/orders-success.png" alt="翔安校区爱秋体育馆羽毛球 10 号场地，12 月 27 日 16:00–17:00 和 28 日 19:00–20:00 均显示有效入场" /></a><br />
+<sub><strong>连续两天预约成功（翔安校区爱秋体育馆羽毛球 10 号场地，12 月 27 日和 28 日均显示有效入场）</strong></sub>
+
+<br />
+
+<sub>最后两张为真实预约成功记录，其余模块截图使用离线模拟数据。点击任意图片可放大查看原图。</sub>
 
 </div>
 
