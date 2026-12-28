@@ -44,7 +44,14 @@ fn agreement_file() -> Result<PathBuf,String> {
 fn agreement_saved(path: &Path) -> bool {
     std::fs::read(path).ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .map(|record| record["version"] == agreement_version() && record["accepted"] == true)
+        .map(|record| {
+            // Windows remembers the user's one-time consent across application
+            // and document updates, including records written by v1.1.27.
+            #[cfg(windows)]
+            return record["accepted"] == true && record["version"].as_str().map(|version| !version.trim().is_empty()).unwrap_or(false);
+            #[cfg(not(windows))]
+            { record["version"] == agreement_version() && record["accepted"] == true }
+        })
         .unwrap_or(false)
 }
 
@@ -502,12 +509,14 @@ fn main(){
             if !verify { agreement_setup.configure(agreement_file().ok()); }
             let agreed = agreement_setup.is_accepted();
             let boot_start=Instant::now();
-            let splash = if !verify && agreed {
-                let splash_url = format!("splash.html?mode=boot&ver=v{}", env!("CARGO_PKG_VERSION"));
+            let splash = if !verify && (cfg!(windows) || agreed) {
+                let mut splash_url = format!("splash.html?mode=boot&ver=v{}", env!("CARGO_PKG_VERSION"));
+                if cfg!(windows) && !agreed { splash_url.push_str("&agreement=required"); }
                 spawn_overlay(app.handle(), "splash", &splash_url, 440., 380.)
             } else {
                 None
             };
+            #[cfg(not(windows))]
             if !agreed {
                 window.show()?;
                 window.unminimize()?;
@@ -525,6 +534,32 @@ fn main(){
                 window.set_focus()?;
             }
             std::thread::spawn(move||{
+                #[cfg(windows)]
+                let splash = {
+                    let mut splash = splash;
+                    if !agreed {
+                        // Finish the original boot animation before showing the
+                        // agreement. This thread never starts the backend until
+                        // consent has been saved. Taking the overlay also avoids
+                        // playing it a second time after the user accepts.
+                        if let Some(sp) = splash.take() {
+                            let min_dur = Duration::from_millis(1220);
+                            wait_interruptible(min_dur.saturating_sub(boot_start.elapsed()), &skip_serve);
+                            if !skip_serve.load(Ordering::SeqCst) {
+                                let _ = sp.eval("window.__splashReady && window.__splashReady()");
+                                wait_interruptible(Duration::from_millis(240), &skip_serve);
+                            }
+                            let _ = window.show();let _ = window.unminimize();let _ = window.set_focus();
+                            std::thread::sleep(Duration::from_millis(75));
+                            let _ = sp.destroy();
+                        } else {
+                            // A failed overlay must still leave a usable
+                            // agreement window with its normal exit control.
+                            let _ = window.show();let _ = window.unminimize();let _ = window.set_focus();
+                        }
+                    }
+                    splash
+                };
                 agreement_setup.wait();
                 if serve(window.clone(),rx,verify,splash,boot_start,skip_serve).is_err(){
                     if verify {window.app_handle().exit(2);}
@@ -586,15 +621,38 @@ mod agreement_tests {
     }
 
     #[test]
-    fn first_launch_and_invalid_or_old_records_require_consent() {
+    fn first_launch_and_invalid_records_require_consent() {
         let profile = Profile::new();
         assert!(!agreement_saved(&profile.file()));
-        for record in ["invalid", "{}", "{\"version\":\"0.9\",\"accepted\":true}", "{\"version\":\"1.0\",\"accepted\":false}"] {
+        for record in ["invalid", "{}", "{\"version\":\"1.0\",\"accepted\":false}", "{\"version\":\"1.0\",\"accepted\":\"true\"}", "{\"accepted\":true}", "{\"version\":\"\",\"accepted\":true}"] {
             std::fs::write(profile.file(),record).unwrap();
             let gate = AgreementGate::new(false);
             gate.configure(Some(profile.file()));
             assert!(!gate.is_accepted());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn acceptance_from_previous_document_versions_survives_updates() {
+        let profile = Profile::new();
+        for version in ["0.9", "1.0", "future-document-version"] {
+            let record = json!({"version":version,"accepted":true}).to_string();
+            std::fs::write(profile.file(),&record).unwrap();
+            let gate = AgreementGate::new(false);
+            gate.configure(Some(profile.file()));
+            assert!(gate.is_accepted());
+            gate.wait();
+            assert_eq!(std::fs::read_to_string(profile.file()).unwrap(),record);
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn old_document_versions_still_require_consent_on_other_platforms() {
+        let profile = Profile::new();
+        std::fs::write(profile.file(),"{\"version\":\"0.9\",\"accepted\":true}").unwrap();
+        assert!(!agreement_saved(&profile.file()));
     }
 
     #[test]

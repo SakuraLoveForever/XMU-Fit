@@ -62,6 +62,16 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("增加 Mac 网页版启动器", body)
         self.assertNotIn("compare/", body)
 
+    def test_windows_only_notes_describe_only_the_available_package(self):
+        body = release.release_notes("1.1.2", "example/fitness", include_macos=False)
+        self.assertIn("增加定时预约预检", body)
+        self.assertIn("Fitness.exe", body)
+        self.assertIn("Windows 安装包附有 SHA-256 校验文件", body)
+        self.assertIn("blob/v1.1.2/README.md", body)
+        self.assertNotIn("macOS", body)
+        self.assertNotIn("Mac 安装说明", body)
+        self.assertNotIn("两个安装包", body)
+
     def test_missing_empty_duplicate_and_placeholder_notes_rejected(self):
         values = (
             NOTES.replace("## v1.1.2", "## v1.1.3"),
@@ -83,7 +93,8 @@ class ReleaseNotesTests(unittest.TestCase):
             release.release_notes("1.1.2", "example/fitness")
 
     def test_publish_sends_authored_body_with_verified_files_and_target(self):
-        files = [Path("windows.zip"), Path("windows.sha256"), Path("mac.dmg"), Path("mac.sha256")]
+        files = [Path("XMU-Fit-v1.1.2-" + suffix) for suffix in
+                 ("Windows-x64.zip", "Windows-x64.sha256", "macOS-arm64.dmg", "macOS-arm64.sha256")]
         with patch.dict(os.environ, GITHUB_SHA="verified-sha", GITHUB_REPOSITORY="example/fitness"), \
                 patch.object(release, "assets", return_value=files) as assets, \
                 patch.object(release, "output", return_value="verified-sha"), \
@@ -95,7 +106,26 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(args[4:8], files)
         self.assertEqual(args[args.index("--target") + 1], "verified-sha")
         self.assertIn("增加定时预约预检", args[args.index("--notes") + 1])
+        self.assertIn("两个安装包", args[args.index("--notes") + 1])
+        self.assertIn("Mac 安装说明", args[args.index("--notes") + 1])
+        self.assertEqual(args[args.index("--title") + 1], "XMU Fit v1.1.2 · Windows 与 macOS")
         self.assertTrue(run.call_args.kwargs["check"])
+
+    def test_publish_windows_only_matches_notes_and_title_to_assets(self):
+        files = [Path("XMU-Fit-v1.1.2-Windows-x64" + suffix) for suffix in (".zip", ".sha256")]
+        with patch.dict(os.environ, GITHUB_SHA="verified-sha", GITHUB_REPOSITORY="example/fitness"), \
+                patch.object(release, "assets", return_value=files), \
+                patch.object(release, "output", return_value="verified-sha"), \
+                patch.object(release.subprocess, "run") as run:
+            release.publish("1.1.2")
+        args = run.call_args.args[0]
+        self.assertEqual(args[4:6], files)
+        self.assertEqual(args[args.index("--title") + 1], "XMU Fit v1.1.2 · Windows")
+        body = args[args.index("--notes") + 1]
+        self.assertIn("Windows 安装包附有 SHA-256 校验文件", body)
+        self.assertIn("blob/v1.1.2/README.md", body)
+        self.assertNotIn("macOS", body)
+        self.assertNotIn("Mac 安装说明", body)
 
     def test_bad_notes_never_create_release_and_stale_commit_still_skips(self):
         self.changelog.write_text("## v1.1.2\n### 修复\n- 待填写\n", encoding="utf-8")
@@ -161,12 +191,16 @@ class ReleaseNotesTests(unittest.TestCase):
             release.assets(folder, "1.1.2", require_macos=True)
 
     def test_notes_preview_uses_no_packages_or_network(self):
-        result = subprocess.run([sys.executable, str(ROOT / ".github" / "release.py"), "notes", "1.1.2"],
-                                cwd=self.folder.name, text=True, encoding="utf-8", capture_output=True,
-                                env=dict(os.environ, PYTHONIOENCODING="utf-8", GITHUB_REPOSITORY="example/fitness"))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("增加定时预约预检", result.stdout)
-        self.assertIn("example/fitness/compare/", result.stdout)
+        for extra, macos in (([], False), (["--include-macos"], True)):
+            with self.subTest(extra=extra):
+                result = subprocess.run([sys.executable, str(ROOT / ".github" / "release.py"), "notes", "1.1.2", *extra],
+                                        cwd=self.folder.name, text=True, encoding="utf-8", capture_output=True,
+                                        env=dict(os.environ, PYTHONIOENCODING="utf-8", GITHUB_REPOSITORY="example/fitness"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("增加定时预约预检", result.stdout)
+                self.assertIn("example/fitness/compare/", result.stdout)
+                self.assertEqual("Mac 安装说明" in result.stdout, macos)
+                self.assertEqual("两个安装包" in result.stdout, macos)
 
 
 if __name__ == "__main__":

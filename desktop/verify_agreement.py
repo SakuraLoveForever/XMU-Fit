@@ -27,13 +27,16 @@ def verify(url):
                 if (payload.action === 'agreement_status') {
                     if (sessionStorage.getItem('test-agreement-fail-status') === '1')
                         throw new Error('isolated read failure');
-                    return localStorage.getItem('test-agreement-version') === agreementVersion;
+                    try {
+                        const record = JSON.parse(localStorage.getItem('test-agreement-record'));
+                        return record?.accepted === true && typeof record.version === 'string' && record.version.trim().length > 0;
+                    } catch { return false; }
                 }
                 if (payload.action === 'agreement_accept') {
                     if (sessionStorage.getItem('test-agreement-fail-accept') === '1')
                         throw new Error('isolated write failure');
                     if (payload.version !== agreementVersion) throw new Error('wrong version');
-                    localStorage.setItem('test-agreement-version', payload.version);
+                    localStorage.setItem('test-agreement-record', JSON.stringify({version: payload.version, accepted: true}));
                     return true;
                 }
                 if (payload.action === 'agreement_decline' || payload.action === 'win_drag') return true;
@@ -75,7 +78,7 @@ def verify(url):
         page.get_by_role("button", name="不同意并退出", exact=True).click()
         page.get_by_text("已拒绝协议，正在退出软件…", exact=True).wait_for()
         assert page.evaluate("window.__agreementCalls") == ["agreement_status", "agreement_decline"]
-        assert page.evaluate("localStorage.getItem('test-agreement-version')") is None
+        assert page.evaluate("localStorage.getItem('test-agreement-record')") is None
         page.reload()
         page.wait_for_selector(".agreement-consent")
         page.evaluate("sessionStorage.setItem('test-agreement-fail-accept', '1')")
@@ -87,7 +90,7 @@ def verify(url):
         page.evaluate("sessionStorage.removeItem('test-agreement-fail-accept')")
         page.get_by_role("button", name="同意并继续", exact=True).click()
         page.wait_for_selector(".shell nav")
-        assert page.evaluate("localStorage.getItem('test-agreement-version')") == agreement["version"]
+        assert page.evaluate("JSON.parse(localStorage.getItem('test-agreement-record'))") == {"version": agreement["version"], "accepted": True}
         page.reload()
         page.wait_for_selector(".shell nav")
         assert not page.locator(".agreement-gate").count()
@@ -101,10 +104,18 @@ def verify(url):
         assert last_section.evaluate(
             "el => {const r=el.getBoundingClientRect();return r.top>=0 && r.top<innerHeight;}")
         assert not page.get_by_role("checkbox", name="我已阅读并同意").count()
-        page.evaluate("localStorage.setItem('test-agreement-version', 'obsolete-test-version')")
+        # Existing consent survives later application and document versions.
+        page.evaluate("localStorage.setItem('test-agreement-record', JSON.stringify({version: '0.9', accepted: true}))")
         page.reload()
-        page.wait_for_selector(".agreement-consent")
-        assert not page.locator(".shell").count()
+        page.wait_for_selector(".shell nav")
+        assert not page.locator(".agreement-gate").count()
+        assert page.evaluate("JSON.parse(localStorage.getItem('test-agreement-record')).version") == "0.9"
+        for record in (None, "broken", '{"accepted":false,"version":"1.0"}', '{"accepted":true}', '{"accepted":true,"version":""}'):
+            page.evaluate("record => record === null ? localStorage.removeItem('test-agreement-record') : localStorage.setItem('test-agreement-record', record)", record)
+            page.reload()
+            page.wait_for_selector(".agreement-consent")
+            assert not page.locator(".shell").count()
+            assert page.evaluate("window.__agreementCalls") == ["agreement_status"]
         # Force one status-read failure in a separate isolated document.
         page.evaluate("sessionStorage.setItem('test-agreement-fail-status', '1')")
         page.reload()
@@ -116,7 +127,7 @@ def verify(url):
         assert not errors, errors
         context.close()
         browser.close()
-        print("PASS first use, keyboard, full text, dark layout, scaling, decline, failed save/read, retry, acceptance, restart and settings")
+        print("PASS first use, keyboard, full text, dark layout, scaling, decline, failed save/read, retry, acceptance, restart, cross-version consent and settings")
 
 
 if __name__ == "__main__":

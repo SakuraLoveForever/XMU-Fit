@@ -7,6 +7,7 @@ const version = params.get("ver") || "v1.1.4";
 const pageName = params.get("page") || "预约大厅";
 const statusTag = params.get("status") || "STANDBY READY";
 const isLive = params.get("live") === "1";
+const needsAgreement = params.get("agreement") === "required";
 
 const stage = document.getElementById("stage");
 const dotsHtml = '<span class="live-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>';
@@ -109,7 +110,7 @@ if (mode === "tray") {
         <div class="bf-track"><div class="bf-beam" id="bfBeam"></div></div>
         <div class="bf-status" id="bfStatus">
           <i class="bf-led"></i>
-          <span id="bfStatusText">正在启动预约引擎${dotsHtml}</span>
+          <span id="bfStatusText">${needsAgreement ? "正在准备使用协议" : "正在启动预约引擎"}${dotsHtml}</span>
         </div>
       </div>
     </div>
@@ -126,14 +127,14 @@ if (mode === "tray") {
   setTimeout(() => {
     if (!pod.classList.contains("is-ready")) {
       beam.style.width = "64%";
-      statusText.innerHTML = `正在初始化场馆与防重模块${dotsHtml}`;
+      statusText.innerHTML = `${needsAgreement ? "正在加载使用说明" : "正在初始化场馆与防重模块"}${dotsHtml}`;
     }
   }, 360);
 
   setTimeout(() => {
     if (!pod.classList.contains("is-ready")) {
       beam.style.width = "88%";
-      statusText.innerHTML = `正在同步会话凭证与场次余量${dotsHtml}`;
+      statusText.innerHTML = `${needsAgreement ? "即将显示使用协议" : "正在同步会话凭证与场次余量"}${dotsHtml}`;
     }
   }, 820);
 
@@ -141,7 +142,7 @@ if (mode === "tray") {
     core.classList.add("is-ready");
     pod.classList.add("is-ready");
     beam.style.width = "100%";
-    statusText.textContent = "预约驾驶舱已就绪";
+    statusText.textContent = needsAgreement ? "请阅读并确认使用协议" : "预约驾驶舱已就绪";
     setTimeout(() => root.classList.add("is-exit"), 150);
   };
 }

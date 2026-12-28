@@ -33,7 +33,7 @@
 > [!IMPORTANT]
 > 本项目为非官方个人工具，请仅在校方允许的范围内自用。软件可能按已有设置自动提交真实预约，不保证预约成功。违规或未到场可能产生违约记录及账号限制。使用前请阅读[《软件使用协议与免责声明》全文](#software-agreement)，核对账号、场馆、日期和时段。
 >
-> 从 `v1.1.27` 起，新装或升级后首次启动需先阅读并同意协议。确认前不会启动预约后台，拒绝会退出。协议版本不变时无需重复确认，全文可在「系统设置 → 使用协议」查看。
+> Windows `v1.1.28` 会先播放启动动画，再向尚未同意的用户展示协议。勾选同意后记录保存在本机，后续启动、软件升级或协议更新均无需再次勾选，`v1.1.27` 的有效记录继续沿用。确认前不会启动预约后台，拒绝会退出。全文可在「系统设置 → 使用协议」查看。
 
 ---
 
@@ -84,12 +84,12 @@ https://github.com/user-attachments/assets/fce3add4-5a06-440e-8f74-9d0c41ed2b73
 
 ### 1. 下载对应平台发行版
 
-前往 [Latest Release](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest) 下载 Assets 中的安装包（内置 Python 运行时，开箱即用，无需配置环境）：
+Windows 前往 [Latest Release](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest) 下载，macOS 请前往 [v1.1.27 发布页](https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.27)。安装包内置 Python 运行时，无需另配环境。
 
-| 平台 | 发行包（以 `v1.1.27` 为例） | 启动方式 |
+| 平台 | 发行包 | 启动方式 |
 | :--- | :--- | :--- |
-| **Windows 10 / 11 x64** | `XMU-Fit-v1.1.27-Windows-x64.zip` | 完整解压后双击 `Fitness.exe`（保持同目录 `runtime/` 完整；需 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)） |
-| **macOS 15+ Apple Silicon（arm64）** | `XMU-Fit-v1.1.27-macOS-arm64.dmg` | 打开 DMG 拖入「应用程序」，使用临时签名、未经 Apple 公证，详见 [macOS 安装说明](backend/macos/README.md) |
+| **Windows 10 / 11 x64** | `XMU-Fit-v1.1.28-Windows-x64.zip` | 完整解压后双击 `Fitness.exe`（保持同目录 `runtime/` 完整；需 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)） |
+| **macOS 15+ Apple Silicon（arm64）** | [v1.1.27 · `XMU-Fit-v1.1.27-macOS-arm64.dmg`](https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.27) | 打开 DMG 拖入「应用程序」，使用临时签名、未经 Apple 公证，详见 [macOS 安装说明](backend/macos/README.md) |
 
 ### 2. 三步启用
 
@@ -268,7 +268,7 @@ XMU FIT 是非官方个人工具，与厦门大学及校方场馆管理部门无
 
 ### 六、同意、查阅与停止使用
 
-首次启动须主动勾选并点击同意后继续，拒绝将退出程序，同意前不启动预约后台。本机保存当前协议版本的同意记录，该版本再次启动时不重复确认，协议版本更新后需要重新阅读和同意。可随时在系统设置的使用协议页查阅全文。不愿继续使用时，请停止任务并退出程序。卸载或删除本地文件不会自动取消已生成的校方订单，需通过官方渠道核实并按规则处理。
+首次使用须主动勾选并点击同意后继续，拒绝将退出程序，同意前不启动预约后台。从 Windows v1.1.28 起，先播放启动动画，再向尚无有效同意记录的用户展示协议。同意记录保存在本机，之后启动、软件升级或协议更新均无需重复勾选，v1.1.27 的有效同意记录可继续使用。记录缺失、损坏或尚未同意时仍需确认。可随时在系统设置的使用协议页查阅全文。不愿继续使用时，请停止任务并退出程序。卸载或删除本地文件不会自动取消已生成的校方订单，需通过官方渠道核实并按规则处理。
 
 <!-- agreement-content:end -->
 
@@ -318,9 +318,9 @@ bash scripts/macos/build.sh
 <details>
 <summary><a id="quick-start-en"></a><strong>🌐 Quick Start (English)</strong></summary>
 
-Download the latest release package from [GitHub Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest) (bundled Python runtime included):
+Download the Windows package from [GitHub Releases](https://github.com/SakuraLoveForever/XMU-Fit/releases/latest). The macOS package remains available on the [v1.1.27 release page](https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.27). Both packages include the Python runtime.
 
-- **Windows 10/11 x64**: Extract `XMU-Fit-v1.1.27-Windows-x64.zip` completely and run `Fitness.exe` (keep `runtime/` alongside it; Microsoft Edge WebView2 required).
+- **Windows 10/11 x64**: Extract `XMU-Fit-v1.1.28-Windows-x64.zip` completely and run `Fitness.exe` (keep `runtime/` alongside it; Microsoft Edge WebView2 required).
 - **macOS 15+ Apple Silicon (arm64)**: Open `XMU-Fit-v1.1.27-macOS-arm64.dmg` and drag **XMU Fit.app** to Applications. The app uses an ad hoc signature and is not notarized by Apple. See the [Mac installation guide](backend/macos/README.md).
 
 Sign in via WeCom QR code or the built-in school auth window. Auto-booking on launch is enabled by default — turn it off in **Settings → Account & System** if you only want to browse availability. Use **退出程序** (Quit) to stop background tasks completely.

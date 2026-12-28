@@ -98,23 +98,27 @@ def version_changes(version):
     return changes, previous
 
 
-def release_notes(version, repo):
+def release_notes(version, repo, *, include_macos=True):
     changes, previous = version_changes(version)
     tag = "v" + version
     comparison = (f"\n\n[查看与 {previous} 的完整差异](https://github.com/{repo}/compare/{previous}...{tag})"
                   if previous else "")
+    mac_installation = ("\n- **Apple Silicon · macOS 15+**　退出旧版，将 DMG 中的 **XMU Fit** 拖入「应用程序」。启动后从顶部 FIT 菜单选择「打开网页版」，即可通过默认浏览器使用同一后台。当前使用临时签名，未经 Apple 公证，首次打开可能受系统限制。"
+                        if include_macos else "")
+    checksum = "两个安装包分别附有 SHA-256 校验文件。" if include_macos else "Windows 安装包附有 SHA-256 校验文件。"
+    mac_guide = (f" · [Mac 安装说明](https://github.com/{repo}/blob/{tag}/backend/macos/README.md)"
+                 if include_macos else "")
     return f"""## 本次更新
 
 {changes}{comparison}
 
 ## 下载与安装
 
-- **Windows 10 / 11 x64**　下载 ZIP 并完整解压。双击 `Fitness.exe` 启动，请保留同目录的运行组件。
-- **Apple Silicon · macOS 15+**　退出旧版，将 DMG 中的 **XMU Fit** 拖入「应用程序」。启动后从顶部 FIT 菜单选择「打开网页版」，即可通过默认浏览器使用同一后台。当前使用临时签名，未经 Apple 公证，首次打开可能受系统限制。
+- **Windows 10 / 11 x64**　下载 ZIP 并完整解压。双击 `Fitness.exe` 启动，请保留同目录的运行组件。{mac_installation}
 
-两个安装包分别附有 SHA-256 校验文件。自动化测试使用离线数据，未执行真实预约。
+{checksum}自动化测试使用离线数据，未执行真实预约。
 
-[使用说明](https://github.com/{repo}/blob/{tag}/README.md) · [Mac 安装说明](https://github.com/{repo}/blob/{tag}/backend/macos/README.md)"""
+[使用说明](https://github.com/{repo}/blob/{tag}/README.md){mac_guide}"""
 
 
 def publish(version):
@@ -125,8 +129,8 @@ def publish(version):
         print("A newer commit is on main. Skipping this release.")
         return
     tag = "v" + version
-    notes = release_notes(version, repo)
     has_macos = any(path.name.endswith("-macOS-arm64.dmg") for path in files)
+    notes = release_notes(version, repo, include_macos=has_macos)
     title = f"XMU Fit {tag} · Windows 与 macOS" if has_macos else f"XMU Fit {tag} · Windows"
     subprocess.run(["gh", "release", "create", tag, *files, "--repo", repo,
                     "--target", sha, "--latest", "--title", title,
@@ -229,8 +233,13 @@ if __name__ == "__main__":
         publish(version)
     elif args == ["announce", version]:
         announce(version)
-    elif args == ["notes"] or (len(args) == 2 and args[0] == "notes" and re.fullmatch(VERSION_PATTERN, args[1])):
-        print(release_notes(args[1] if len(args) == 2 else version,
-                            os.environ.get("GITHUB_REPOSITORY", "SakuraLoveForever/XMU-Fit")))
+    elif args and args[0] == "notes":
+        include_macos = args[-1] == "--include-macos"
+        preview = args[:-1] if include_macos else args
+        if not (preview == ["notes"] or (len(preview) == 2 and re.fullmatch(VERSION_PATTERN, preview[1]))):
+            raise SystemExit("Expected notes [VERSION] [--include-macos]")
+        print(release_notes(preview[1] if len(preview) == 2 else version,
+                            os.environ.get("GITHUB_REPOSITORY", "SakuraLoveForever/XMU-Fit"),
+                            include_macos=include_macos))
     else:
-        raise SystemExit("Expected plan, version, stamp [VERSION], publish VERSION, announce VERSION or notes [VERSION]; stamp/publish/announce must match VERSION")
+        raise SystemExit("Expected plan, version, stamp [VERSION], publish VERSION, announce VERSION or notes [VERSION] [--include-macos]; stamp/publish/announce must match VERSION")
