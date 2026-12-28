@@ -136,7 +136,7 @@ class DailyOpeningTests(unittest.TestCase):
         from dataclasses import replace
         from booking import Booking, CapacityFull
         from policies import SlotPolicy
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch('policies.now', side_effect=self.now):
             booking = Booking('sid-1', 'uid-1', state_path=Path(tmp) / 'orders.sqlite3', multi=True)
             booking.use_court(dict(
                 stadium_id='13', venue_id='11', category_id='3', area_id='29',
