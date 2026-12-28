@@ -608,8 +608,10 @@ mod agreement_tests {
 
     impl Profile {
         fn new() -> Self {
+            static NEXT_PROFILE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let unique = NEXT_PROFILE.fetch_add(1, Ordering::Relaxed);
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let path = env::temp_dir().join(format!("fitness-agreement-{}-{stamp}",std::process::id()));
+            let path = env::temp_dir().join(format!("fitness-agreement-{}-{stamp}-{unique}",std::process::id()));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
