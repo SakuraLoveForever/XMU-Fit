@@ -1,8 +1,8 @@
 {
-  "id": "ann-v1.1.25-qq",
+  "id": "v1.1.27",
   "enabled": true,
-  "version": "",
-  "title": "🎉 XMU Fit v1.1.25 更新 & 交流群开放",
-  "message": "感谢大家的支持与 Star！\n\n本次更新修复了多账号预约计划冲突、预约时段选择异常、入场提醒失效等问题，进一步提升了预约稳定性。\n\n💬 XMU Fit QQ 交流群已开放\n\n群号：1126647015\n\n欢迎大家加入交流群，反馈问题、提出功能建议、交流使用经验，第一时间获取最新版本！",
-  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.25"
+  "version": "1.1.27",
+  "title": "发现新版本 v1.1.27",
+  "message": "本次更新\n• 首次启动时展示《软件使用协议与免责声明》\n• 在「系统设置 → 使用协议」可随时查阅全文\n• 修复部分日志或响应编码异常可能导致桌面后台退出的问题\n• 升级后请在预约开始前打开新版并完成协议确认，否则自动预约不会启动",
+  "url": "https://github.com/SakuraLoveForever/XMU-Fit/releases/tag/v1.1.27"
 }
