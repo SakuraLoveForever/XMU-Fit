@@ -68,6 +68,8 @@ def stop(url):
 
 with tempfile.TemporaryDirectory() as temp:
     profile = Path(temp)
+    agreement = json.loads((Path(__file__).resolve().parents[2] / 'desktop/agreement.json').read_text('utf-8'))
+    (profile / 'agreement.json').write_text(json.dumps({'version': agreement['version'], 'accepted': True}), 'utf-8')
     proc = open_web(profile)
     try:
         url = wait_for_open(profile, 1)

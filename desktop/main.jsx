@@ -38,6 +38,7 @@ import Strength from "./Strength";
 import Pages from "./Pages";
 import LiveText from "./LiveText";
 import { verify } from "./verify";
+import AgreementGate from "./Agreement";
 
 const nav = [
   ["home", "预约大厅", LayoutGrid],
@@ -1250,4 +1251,6 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(
+  browserMode ? <App /> : <AgreementGate call={call}><App /></AgreementGate>,
+);

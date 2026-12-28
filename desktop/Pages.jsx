@@ -17,6 +17,7 @@ import {
 import "./pages.css";
 import SlotRules from "./SlotRules";
 import Insights, { parseStats } from "./Insights";
+import { AgreementDocument } from "./Agreement";
 
 const EVENTS = {
   preflight_failed: "开抢前预检失败",
@@ -1562,7 +1563,7 @@ function Settings({ s, run, send, busy, browserMode }) {
   const [tab, setTab] = useState(s.initialTab || "policy");
   const settings = s.settings || {};
   const systemName = s.runtime?.platform === "darwin" ? "macOS" : "Windows";
-  const currentTab = s.verify && ["policy", "notifications", "account"].includes(s.verifyTab) ? s.verifyTab : tab;
+  const currentTab = s.verify && ["policy", "notifications", "account", "agreement"].includes(s.verifyTab) ? s.verifyTab : tab;
 
   return (
     <div className="settings-wrap">
@@ -1572,6 +1573,7 @@ function Settings({ s, run, send, busy, browserMode }) {
             ["policy", "预约策略"],
             ["notifications", "通知渠道"],
             ["account", "账号与系统"],
+            ["agreement", "使用协议"],
           ].map(([k, lbl]) => (
             <button
               key={k}
@@ -1600,6 +1602,8 @@ function Settings({ s, run, send, busy, browserMode }) {
           />
         ) : currentTab === "notifications" ? (
           <Notifications systemName={systemName} settings={settings} run={run} busy={busy} visible={currentTab === "notifications"} />
+        ) : currentTab === "agreement" ? (
+          <div className="agreement-settings v-glass"><AgreementDocument /></div>
         ) : (
           <Account
             s={s}

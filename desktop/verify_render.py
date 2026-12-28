@@ -22,6 +22,7 @@ def verify(url):
             window.__testVisible = true;
             window.__snapshotCount = 0;
             window.__TAURI_INTERNALS__ = {invoke: async (command, {payload}) => {
+                if (payload.action === 'agreement_status') return true;
                 const {demoCall} = await import('/demoMock.js');
                 if (payload.action === 'snapshot') window.__snapshotCount++;
                 const state = await demoCall(payload.action, payload);

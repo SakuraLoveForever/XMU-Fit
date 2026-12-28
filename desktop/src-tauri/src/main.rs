@@ -3,14 +3,92 @@
 use std::os::windows::process::CommandExt;
 use serde_json::{json, Value};
 use std::{env, io::{BufRead,BufReader,Write},
+    path::{Path,PathBuf},
     process::{Command,Stdio},
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
+    sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
     time::{Duration, Instant}};
 use tauri::{Manager,WebviewWindow};
 
 type Reply=Result<Value,String>;
 type Job=(Value,Option<mpsc::Sender<Reply>>);
-struct Link { tx:mpsc::Sender<Job>, verify:bool, skip:Arc<AtomicBool> }
+struct Link { tx:mpsc::Sender<Job>, verify:bool, skip:Arc<AtomicBool>, agreement:Arc<AgreementGate> }
+
+fn agreement_version() -> String {
+    let document: Value = serde_json::from_str(include_str!("../../agreement.json")).expect("agreement document");
+    document["version"].as_str().expect("agreement version").to_owned()
+}
+
+fn agreement_file() -> Result<PathBuf,String> {
+    // Match the controller's per-user directory. Existing isolated macOS web
+    // checks must also keep their consent record inside the temporary profile.
+    #[cfg(target_os="macos")]
+    if env::var("FITNESS_OFFLINE_STORAGE").as_deref() == Ok("1") {
+        if let Some(folder) = env::var_os("FITNESS_WEB_TEST_DIR") {
+            let root = PathBuf::from(folder);
+            if !root.is_absolute() || !root.is_dir() { return Err("验收目录必须是已存在的绝对路径".into()); }
+            return Ok(root.join("agreement.json"));
+        }
+    }
+    if let Some(base) = env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(base).join("Fitness/agreement.json"));
+    }
+    #[cfg(target_os="macos")]
+    let suffix = "Library/Application Support/Fitness/agreement.json";
+    #[cfg(not(target_os="macos"))]
+    let suffix = "Fitness/agreement.json";
+    env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(|home| PathBuf::from(home).join(suffix))
+        .ok_or_else(|| "无法确定当前用户的数据目录".into())
+}
+
+fn agreement_saved(path: &Path) -> bool {
+    std::fs::read(path).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .map(|record| record["version"] == agreement_version() && record["accepted"] == true)
+        .unwrap_or(false)
+}
+
+struct AgreementGate {
+    accepted: AtomicBool,
+    file: Mutex<Option<PathBuf>>,
+    ready: Condvar,
+}
+
+impl AgreementGate {
+    fn new(verify: bool) -> Self {
+        Self { accepted: AtomicBool::new(verify), file: Mutex::new(None), ready: Condvar::new() }
+    }
+
+    fn configure(&self, file: Option<PathBuf>) {
+        let accepted = file.as_deref().map(agreement_saved).unwrap_or(false);
+        *self.file.lock().unwrap_or_else(|error| error.into_inner()) = file;
+        self.accepted.store(accepted, Ordering::SeqCst);
+    }
+
+    fn is_accepted(&self) -> bool { self.accepted.load(Ordering::SeqCst) }
+
+    fn accept(&self, version: &str) -> Result<(),String> {
+        if version != agreement_version() { return Err("协议版本已更新，请重新阅读并同意".into()); }
+        let file = self.file.lock().map_err(|_| "无法保存协议确认，请退出后重试")?;
+        let path = file.as_ref().ok_or("无法确定协议确认的保存位置")?;
+        let parent = path.parent().ok_or("协议确认保存位置无效")?;
+        std::fs::create_dir_all(parent).map_err(|_| "无法创建协议确认目录，请检查权限")?;
+        let mut record = std::fs::File::create(path).map_err(|_| "无法保存协议确认，请检查权限后重试")?;
+        let data = json!({"version":version,"accepted":true});
+        record.write_all(data.to_string().as_bytes()).and_then(|_| record.sync_all())
+            .map_err(|_| "无法保存协议确认，请检查磁盘空间或权限后重试")?;
+        self.accepted.store(true, Ordering::SeqCst);
+        self.ready.notify_all();
+        Ok(())
+    }
+
+    fn wait(&self) {
+        let mut file = self.file.lock().unwrap_or_else(|error| error.into_inner());
+        while !self.is_accepted() {
+            file = self.ready.wait(file).unwrap_or_else(|error| error.into_inner());
+        }
+    }
+}
 
 fn offline_backend_trace(_message: &str) {
     #[cfg(target_os="macos")]
@@ -137,6 +215,18 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
         return Err("窗口无效".into());
     }
     if window.label()!="main" {return Err("窗口无效".into())}
+    if payload["action"]=="agreement_status" {
+        return Ok(json!(link.agreement.is_accepted()));
+    }
+    if payload["action"]=="agreement_accept" {
+        link.agreement.accept(payload["version"].as_str().ok_or("缺少协议版本")?)?;
+        return Ok(json!(true));
+    }
+    if payload["action"]=="agreement_decline" {
+        if link.agreement.is_accepted() { return Err("协议已确认，请使用软件退出功能结束任务".into()); }
+        window.app_handle().exit(0);
+        return Ok(json!(true));
+    }
     #[cfg(target_os="macos")]
     if link.verify && payload["action"]=="verify_snapshot" {
         return snapshot(window, payload["name"].as_str().ok_or("Missing name")?).await;
@@ -155,8 +245,15 @@ async fn request(window:WebviewWindow,link:tauri::State<'_,Link>,payload:Value)-
         return Ok(json!(true));
     }
     if payload["action"]=="win_close" {
+        if !link.agreement.is_accepted() {
+            window.app_handle().exit(0);
+            return Ok(json!(true));
+        }
         let _ = link.tx.send((json!({"action":"window_close"}), None));
         return Ok(json!(true));
+    }
+    if !link.agreement.is_accepted() {
+        return Err("请先阅读并同意软件使用协议与免责声明".into());
     }
     if payload["action"]=="verify_size" && link.verify {
         let size=if payload["standard"]==true {(1080.,800.)} else if payload["compact"]==true {(660.,620.)}else{(860.,760.)};
@@ -382,25 +479,40 @@ fn official_login() {
 }
 
 fn main(){
-    if env::args().nth(1).as_deref()==Some("--official-login") {return official_login()}
+    if env::args().nth(1).as_deref()==Some("--official-login") {
+        if agreement_file().map(|path| agreement_saved(&path)).unwrap_or(false) { official_login(); }
+        return;
+    }
     let verify=env::args().nth(1).as_deref()==Some("--verify");
     let (tx,rx)=mpsc::channel::<Job>();
     let skip=Arc::new(AtomicBool::new(false));
     let skip_serve=skip.clone();
+    let agreement=Arc::new(AgreementGate::new(verify));
+    let agreement_setup=agreement.clone();
+    let agreement_events=agreement.clone();
+    #[cfg(target_os="macos")]
+    let agreement_run=agreement.clone();
     #[cfg(target_os="macos")]
     let events=tx.clone();
     let builder=tauri::Builder::default()
-        .manage(Link{tx:tx.clone(),verify,skip})
+        .manage(Link{tx:tx.clone(),verify,skip,agreement})
         .invoke_handler(tauri::generate_handler![request])
         .setup(move|app|{
             let window=app.get_webview_window("main").unwrap();
+            if !verify { agreement_setup.configure(agreement_file().ok()); }
+            let agreed = agreement_setup.is_accepted();
             let boot_start=Instant::now();
-            let splash = if !verify {
+            let splash = if !verify && agreed {
                 let splash_url = format!("splash.html?mode=boot&ver=v{}", env!("CARGO_PKG_VERSION"));
                 spawn_overlay(app.handle(), "splash", &splash_url, 440., 380.)
             } else {
                 None
             };
+            if !agreed {
+                window.show()?;
+                window.unminimize()?;
+                window.set_focus()?;
+            }
             // WKWebView throttles timers in hidden windows. Exercise an active
             // WebKit view on the isolated runner, using only synthetic data.
             #[cfg(target_os="macos")]
@@ -413,6 +525,7 @@ fn main(){
                 window.set_focus()?;
             }
             std::thread::spawn(move||{
+                agreement_setup.wait();
                 if serve(window.clone(),rx,verify,splash,boot_start,skip_serve).is_err(){
                     if verify {window.app_handle().exit(2);}
                     else {let _=window.show();let _=window.set_focus();}
@@ -423,6 +536,10 @@ fn main(){
         .on_window_event(move|window,event|{
             if window.label()=="main" {
                 if let tauri::WindowEvent::CloseRequested{api,..}=event {
+                    if !agreement_events.is_accepted() {
+                        window.app_handle().exit(0);
+                        return;
+                    }
                     if tx.send((json!({"action":"window_close"}),None)).is_ok(){api.prevent_close();}
                 }
             }
@@ -430,18 +547,108 @@ fn main(){
     #[cfg(windows)]
     builder.run(tauri::generate_context!()).expect("desktop runtime");
     #[cfg(target_os="macos")]
-    builder.build(tauri::generate_context!()).expect("desktop runtime").run(move |_,event| {
+    builder.build(tauri::generate_context!()).expect("desktop runtime").run(move |app,event| {
         match event {
             tauri::RunEvent::Reopen { .. } => {
-                let _=events.send((json!({"action":"app_activate"}),None));
+                if agreement_run.is_accepted() {
+                    let _=events.send((json!({"action":"app_activate"}),None));
+                } else if let Some(window) = app.get_webview_window("main") {
+                    let _=window.show();let _=window.unminimize();let _=window.set_focus();
+                }
             }
             // Programmatic exit after the controller drains has a numeric code.
             tauri::RunEvent::ExitRequested { code: None, api, .. } => {
-                if events.send((json!({"action":"app_exit"}),None)).is_ok() {api.prevent_exit();}
+                if agreement_run.is_accepted() && events.send((json!({"action":"app_exit"}),None)).is_ok() {api.prevent_exit();}
             }
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod agreement_tests {
+    use super::*;
+
+    struct Profile(PathBuf);
+
+    impl Profile {
+        fn new() -> Self {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let path = env::temp_dir().join(format!("fitness-agreement-{}-{stamp}",std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn file(&self) -> PathBuf { self.0.join("agreement.json") }
+    }
+
+    impl Drop for Profile {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn first_launch_and_invalid_or_old_records_require_consent() {
+        let profile = Profile::new();
+        assert!(!agreement_saved(&profile.file()));
+        for record in ["invalid", "{}", "{\"version\":\"0.9\",\"accepted\":true}", "{\"version\":\"1.0\",\"accepted\":false}"] {
+            std::fs::write(profile.file(),record).unwrap();
+            let gate = AgreementGate::new(false);
+            gate.configure(Some(profile.file()));
+            assert!(!gate.is_accepted());
+        }
+    }
+
+    #[test]
+    fn current_acceptance_is_saved_and_reused_on_next_launch() {
+        let profile = Profile::new();
+        let gate = AgreementGate::new(false);
+        gate.configure(Some(profile.file()));
+        gate.accept(&agreement_version()).unwrap();
+        assert!(gate.is_accepted());
+        assert!(agreement_saved(&profile.file()));
+        let next = AgreementGate::new(false);
+        next.configure(Some(profile.file()));
+        assert!(next.is_accepted());
+    }
+
+    #[test]
+    fn wrong_version_and_write_failure_keep_backend_blocked() {
+        let profile = Profile::new();
+        let gate = AgreementGate::new(false);
+        gate.configure(Some(profile.file()));
+        assert!(gate.accept("outdated").is_err());
+        assert!(!profile.file().exists());
+        assert!(!gate.is_accepted());
+        std::fs::create_dir(profile.file()).unwrap();
+        assert!(gate.accept(&agreement_version()).is_err());
+        assert!(!gate.is_accepted());
+        let unavailable = AgreementGate::new(false);
+        assert!(unavailable.accept(&agreement_version()).is_err());
+        assert!(!unavailable.is_accepted());
+    }
+
+    #[test]
+    fn backend_waits_until_successfully_persisted_consent() {
+        let profile = Profile::new();
+        let gate = Arc::new(AgreementGate::new(false));
+        gate.configure(Some(profile.file()));
+        let waiting = gate.clone();
+        let (tx,rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || { waiting.wait(); tx.send(()).unwrap(); });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert!(gate.accept("outdated").is_err());
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        gate.accept(&agreement_version()).unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn isolated_verify_does_not_read_or_write_consent() {
+        let gate = AgreementGate::new(true);
+        assert!(gate.is_accepted());
+        gate.wait();
+        assert!(gate.file.lock().unwrap().is_none());
+    }
 }
 
 #[cfg(test)]

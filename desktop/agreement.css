@@ -1,0 +1,32 @@
+.agreement-gate { min-width: 0; }
+.agreement-gate .titlebar { display: flex; flex-shrink: 0; justify-content: space-between; }
+.agreement-close { display: grid; place-items: center; padding: 6px 10px; border: 0; background: transparent; }
+.agreement-card { display: flex; flex-direction: column; gap: 18px; width: min(820px, calc(100% - 40px)); margin: 20px auto; padding: 24px; min-height: 0; border-radius: 20px; flex: 1; overflow: hidden; }
+.agreement-welcome h1 { font-size: 22px; margin-bottom: 5px; }
+.agreement-welcome h1:focus { outline: none; }
+.agreement-welcome p, .agreement-heading p { color: var(--muted); }
+.agreement-scroll { min-height: 0; overflow: auto; padding: 18px 20px; border: 1px solid var(--line-strong); border-radius: 14px; background: #100d1b; }
+.agreement-document { min-width: 0; color: var(--secondary); overflow-wrap: anywhere; }
+.agreement-heading { display: flex; align-items: center; gap: 12px; color: var(--lavender); margin-bottom: 18px; }
+.agreement-heading h2 { font-size: 18px; color: var(--ink); }
+.agreement-heading p { font-size: 12px; margin-top: 3px; }
+.agreement-document .agreement-intro { color: var(--ink); line-height: 1.8; padding: 14px; border: 1px solid var(--purple-line); background: rgba(139, 92, 246, .12); border-radius: 10px; }
+.agreement-document section { margin-top: 20px; }
+.agreement-document h3 { font-size: 14px; color: var(--ink); margin-bottom: 7px; }
+.agreement-document section p { white-space: pre-line; line-height: 1.85; }
+.agreement-actions { flex-shrink: 0; display: grid; gap: 12px; }
+.agreement-consent { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; color: var(--secondary); line-height: 1.7; }
+.agreement-consent input { flex-shrink: 0; width: 17px; height: 17px; margin: 3px 0 0; }
+.agreement-buttons { display: flex; justify-content: flex-end; gap: 10px; }
+.agreement-buttons button { min-height: 38px; padding-inline: 18px; }
+.agreement-error { color: #fda4af; }
+.agreement-loading { margin: auto; padding: 24px; max-width: 560px; display: grid; justify-items: center; gap: 18px; text-align: center; }
+.agreement-settings { flex: 1; min-height: 0; overflow: auto; padding: 22px; border-radius: 16px; }
+@media (max-width: 720px), (max-height: 650px) {
+  .agreement-card { width: calc(100% - 24px); margin: 12px auto; padding: 16px; gap: 12px; }
+  .agreement-scroll { padding: 14px; }
+  .agreement-welcome h1 { font-size: 19px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agreement-gate *, .agreement-settings * { animation: none !important; transition: none !important; }
+}
